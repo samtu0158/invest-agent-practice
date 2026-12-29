@@ -17,6 +17,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from backfill_history import CHIP_HISTORY
 from report import PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json, write_atomic
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -33,10 +34,10 @@ def initialize_data():
             shutil.copyfile(PROJECT_ROOT / filename, destination)
 
 
-def run_script(filename):
+def run_script(filename, timeout=90):
     return subprocess.run(
         [sys.executable, "-B", str(SCRIPTS / filename)],
-        stdin=subprocess.DEVNULL, cwd=PROJECT_ROOT, timeout=90, check=False,
+        stdin=subprocess.DEVNULL, cwd=PROJECT_ROOT, timeout=timeout, check=False,
     ).returncode
 
 
@@ -82,6 +83,18 @@ def refresh(now, allow_partial=False):
     return True
 
 
+def backfill_on_start():
+    marker = ROOT / "history_backfilled.txt"
+    today = datetime.now(TAIPEI).date().isoformat()
+    try:
+        if marker.exists() and marker.read_text().strip() == today:
+            return
+        if run_script("backfill_history.py", timeout=360) == 0:
+            write_atomic(marker, today + "\n")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"歷史回補無法完成（{type(error).__name__}）", file=sys.stderr, flush=True)
+
+
 def schedule():
     next_attempt = 0.0
     while True:
@@ -101,7 +114,11 @@ def schedule():
 def intraday_context(session):
     watchlist = read_json(ROOT / "watchlist.json")
     events = read_json(ROOT / "events.json")
-    chips = read_json(SNAPSHOT_PATH).get("chips", {}) if SNAPSHOT_PATH.is_file() else {}
+    chips = read_json(CHIP_HISTORY) if CHIP_HISTORY.is_file() else {}
+    live_chips = read_json(SNAPSHOT_PATH).get("chips", {}) if SNAPSHOT_PATH.is_file() else {}
+    for market, data in live_chips.items():
+        if data and data["date"] >= chips.get(market, {}).get("date", ""):
+            chips[market] = data
     session = session.isoformat()
     history = {}
     state = ROOT / "watch.sqlite3"
@@ -192,6 +209,7 @@ def main():
     server.authorization = b"Basic " + token
     worker_token = os.environ.get("PQC_CONTEXT_TOKEN")
     server.worker_authorization = f"Bearer {worker_token}".encode() if worker_token else None
+    threading.Thread(target=backfill_on_start, daemon=True).start()
     threading.Thread(target=schedule, daemon=True).start()
     with server:
         server.serve_forever()
