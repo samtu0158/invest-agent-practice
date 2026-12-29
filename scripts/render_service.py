@@ -18,6 +18,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from backfill_history import CHIP_HISTORY
+from line_notify import create_tables, delivery_loop, settings as line_settings
 from signal_feed import MAX_BODY, SIGNALS_PATH, checked_batch, read_batch, record_batch
 from report import PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json, write_atomic
 
@@ -175,8 +176,9 @@ class ReportHandler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_BODY:
                 raise ValueError("invalid body length")
             data = json.loads(self.rfile.read(size))
-            batch = checked_batch(data, datetime.now(TAIPEI))
-            record_batch(SIGNAL_DB, batch)
+            now = datetime.now(TAIPEI)
+            batch = checked_batch(data, now)
+            record_batch(SIGNAL_DB, batch, notify_at=now if self.server.notify_line else None)
         except (KeyError, ValueError, TypeError, AttributeError):
             self.respond(HTTPStatus.BAD_REQUEST, b"Invalid signal batch\n")
             return
@@ -252,6 +254,12 @@ def main():
     server.worker_authorization = f"Bearer {worker_token}".encode() if worker_token else None
     read_token = os.environ.get("PQC_SIGNALS_READ_TOKEN")
     server.signal_read_authorization = f"Bearer {read_token}".encode() if read_token else None
+    line_credentials = line_settings()
+    server.notify_line = line_credentials is not None
+    if line_credentials:
+        with sqlite3.connect(SIGNAL_DB, timeout=5) as db:
+            create_tables(db)
+        threading.Thread(target=delivery_loop, args=(SIGNAL_DB, line_credentials), daemon=True).start()
     threading.Thread(target=backfill_on_start, daemon=True).start()
     threading.Thread(target=schedule, daemon=True).start()
     with server:
