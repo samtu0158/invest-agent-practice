@@ -17,6 +17,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from close_feed import CLOSE_PATH, SNAPSHOT_ERRORS, checked_snapshot
 from backfill_history import CHIP_HISTORY
 from line_notify import create_tables, delivery_loop, settings as line_settings
 from signal_feed import MAX_BODY, SIGNALS_PATH, checked_batch, read_batch, record_batch
@@ -26,6 +27,8 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 SCRIPTS = PROJECT_ROOT / "scripts"
 MARKER = ROOT / "render_completed.txt"
 REPORT = ROOT / "latest.html"
+CLOSE_FILE = ROOT / "fubon_closing_quotes.json"
+CLOSE_LOCK = threading.Lock()
 SIGNAL_DB = ROOT / "intraday_signals.sqlite3"
 
 
@@ -165,7 +168,7 @@ class ReportHandler(BaseHTTPRequestHandler):
         return bool(expected and secrets.compare_digest(supplied, expected))
 
     def do_POST(self):
-        if self.path != SIGNALS_PATH:
+        if self.path not in (SIGNALS_PATH, CLOSE_PATH):
             self.respond(HTTPStatus.NOT_FOUND, b"Not found\n")
             return
         if not self.has_token(self.server.worker_authorization):
@@ -177,9 +180,21 @@ class ReportHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid body length")
             data = json.loads(self.rfile.read(size))
             now = datetime.now(TAIPEI)
-            batch = checked_batch(data, now)
-            record_batch(SIGNAL_DB, batch, notify_at=now if self.server.notify_line else None)
-        except (KeyError, ValueError, TypeError, AttributeError):
+            if self.path == CLOSE_PATH:
+                snapshot = checked_snapshot(data, now)
+                with CLOSE_LOCK:
+                    try:
+                        previous = checked_snapshot(read_json(CLOSE_FILE), now)
+                    except SNAPSHOT_ERRORS:
+                        previous = None
+                    if previous:
+                        snapshot["quotes"] = previous["quotes"] | snapshot["quotes"]
+                        snapshot["captured_at"] = max(previous["captured_at"], snapshot["captured_at"])
+                    write_atomic(CLOSE_FILE, json.dumps(snapshot))
+            else:
+                batch = checked_batch(data, now)
+                record_batch(SIGNAL_DB, batch, notify_at=now if self.server.notify_line else None)
+        except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
             self.respond(HTTPStatus.BAD_REQUEST, b"Invalid signal batch\n")
             return
         except (OSError, sqlite3.Error):
@@ -190,6 +205,17 @@ class ReportHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             self.respond(HTTPStatus.OK, b"ok\n")
+            return
+        if self.path == CLOSE_PATH:
+            if not self.has_token(self.server.signal_read_authorization):
+                self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
+                return
+            try:
+                data = checked_snapshot(read_json(CLOSE_FILE), datetime.now(TAIPEI))
+            except SNAPSHOT_ERRORS:
+                self.respond(HTTPStatus.NOT_FOUND, b"No current closing quotes\n")
+                return
+            self.respond(HTTPStatus.OK, json.dumps(data).encode(), "application/json")
             return
         if self.path == SIGNALS_PATH:
             if not self.has_token(self.server.signal_read_authorization):

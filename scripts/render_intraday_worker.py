@@ -15,6 +15,7 @@ from threading import Event
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from close_feed import CLOSE_END, CLOSE_PATH, CLOSE_START, normalize_quote
 from intraday_watch import MINUTE, TAIPEI, completed_bars, evaluate, product_recent
 from signal_feed import SIGNALS_PATH
 
@@ -72,8 +73,8 @@ def read_context(url, token, expected):
     return context
 
 
-def publish_batch(url, token, batch):
-    request = Request(url + SIGNALS_PATH,
+def publish_batch(url, token, batch, path=SIGNALS_PATH):
+    request = Request(url + path,
                       data=json.dumps(batch, ensure_ascii=False).encode("utf-8"),
                       headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                       method="POST")
@@ -111,6 +112,22 @@ def assess_cycle(client, context, expected, symbols):
     return reports
 
 
+def publish_closing_quotes(client, url, token, now, quotes):
+    context = read_context(url, token, now)
+    codes = {stock["code"] for stock in context["watchlist"]}
+    for code in sorted(codes - quotes.keys()):
+        try:
+            quotes[code] = normalize_quote(client.quote(symbol=code), code, now)
+        except Exception as error:
+            print(f"{code} 收盤行情待補（{type(error).__name__}）。", flush=True)
+    if quotes:
+        publish_batch(url, token, {
+            "captured_at": now.isoformat(), "quotes": quotes,
+        }, CLOSE_PATH)
+    print(f"富邦收盤價量已發布 {len(quotes)}/{len(codes)} 檔。", flush=True)
+    return codes <= quotes.keys()
+
+
 def regular_session(now, closed_dates):
     return (now.weekday() < 5 and now.date().isoformat() not in closed_dates
             and time(9, 1, 10) <= now.time() < time(13, 31))
@@ -142,13 +159,30 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: STOP.set())
     print("富邦盤中唯讀 Worker 已啟動。", flush=True)
     last = None
+    close_day = None
+    closing_quotes = {}
+    close_complete = False
     while not STOP.is_set():
         now = datetime.now(TAIPEI)
         if not regular_session(now, closed):
             if args.once:
                 print("目前不在試跑時段。", flush=True)
                 return 2
-            STOP.wait(10)
+            if now.date() != close_day:
+                close_day = now.date()
+                closing_quotes.clear()
+                close_complete = False
+            if (not close_complete and now.weekday() < 5
+                    and now.date().isoformat() not in closed
+                    and CLOSE_START <= now.time() < CLOSE_END):
+                try:
+                    with broker_client() as client:
+                        close_complete = publish_closing_quotes(client, url, token, now, closing_quotes)
+                except Exception as error:
+                    print(f"收盤快照暫未發布（{type(error).__name__}）。", flush=True)
+                STOP.wait(60)
+            else:
+                STOP.wait(10)
             continue
         try:
             with broker_client() as client:
