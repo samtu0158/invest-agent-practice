@@ -1,0 +1,6 @@
+FROM python:3.13-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN python -m pip install --no-cache-dir fubon-neo==2.5.0
+COPY scripts/ ./scripts/
+CMD ["python", "scripts/render_intraday_worker.py"]

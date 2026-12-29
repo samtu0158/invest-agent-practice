@@ -10,3 +10,6 @@ scripts/*
 !watchlist.json
 !candidates.json
 !events.json
+!Dockerfile.worker
+!scripts/intraday_watch.py
+!scripts/render_intraday_worker.py
