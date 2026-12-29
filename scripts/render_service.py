@@ -4,12 +4,12 @@ import argparse
 import base64
 from datetime import datetime
 from decimal import InvalidOperation
+from hashlib import sha256
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import secrets
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -21,12 +21,19 @@ from close_feed import CLOSE_PATH, SNAPSHOT_ERRORS, checked_snapshot
 from backfill_history import CHIP_HISTORY
 from line_notify import create_tables, delivery_loop, settings as line_settings
 from signal_feed import MAX_BODY, SIGNALS_PATH, checked_batch, read_batch, record_batch
-from report import PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json, write_atomic
+from report import (
+    PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json,
+    validate_events, validate_stocks, write_atomic,
+)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 SCRIPTS = PROJECT_ROOT / "scripts"
 MARKER = ROOT / "render_completed.txt"
 REPORT = ROOT / "latest.html"
+JSON_REPORT = ROOT / "latest.json"
+LATEST_PATH = "/api/v1/latest"
+RESEARCH_VERSION = ROOT / "research_version.txt"
+RESEARCH_FILES = ("watchlist.json", "candidates.json", "events.json")
 CLOSE_FILE = ROOT / "fubon_closing_quotes.json"
 CLOSE_LOCK = threading.Lock()
 SIGNAL_DB = ROOT / "intraday_signals.sqlite3"
@@ -34,15 +41,25 @@ SIGNAL_DB = ROOT / "intraday_signals.sqlite3"
 
 def initialize_data():
     ROOT.mkdir(parents=True, exist_ok=True)
-    for filename in ("watchlist.json", "candidates.json", "events.json"):
-        destination = ROOT / filename
-        if not destination.exists():
-            shutil.copyfile(PROJECT_ROOT / filename, destination)
+    if ROOT.resolve() == PROJECT_ROOT.resolve():
+        return
+    payloads = {name: (PROJECT_ROOT / name).read_text(encoding="utf-8") for name in RESEARCH_FILES}
+    version = sha256(json.dumps(payloads, sort_keys=True).encode()).hexdigest()
+    if (RESEARCH_VERSION.is_file() and RESEARCH_VERSION.read_text().strip() == version
+            and all((ROOT / name).is_file() for name in RESEARCH_FILES)):
+        return
+    codes = validate_stocks(json.loads(payloads["watchlist.json"]))
+    validate_stocks(json.loads(payloads["candidates.json"]))
+    validate_events(json.loads(payloads["events.json"]), codes)
+    for name, content in payloads.items():
+        write_atomic(ROOT / name, content)
+    write_atomic(RESEARCH_VERSION, version + "\n")
+    print(f"已匯入 GitHub 研究資料 {version[:12]}，共 {len(codes)} 檔。", flush=True)
 
 
-def run_script(filename, timeout=90):
+def run_script(filename, *arguments, timeout=90):
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPTS / filename)],
+        [sys.executable, "-B", str(SCRIPTS / filename), *arguments],
         stdin=subprocess.DEVNULL, cwd=PROJECT_ROOT, timeout=timeout, check=False,
     ).returncode
 
@@ -82,7 +99,7 @@ def refresh(now, allow_partial=False):
         print("當日行情或法人籌碼尚未到齊，暫不發布。", flush=True)
         return False
 
-    if run_script("report.py") != 0:
+    if run_script("report.py", "--json-report", str(JSON_REPORT)) != 0:
         return False
     if complete or now.hour * 60 + now.minute >= 20 * 60 + 45:
         write_atomic(MARKER, session.isoformat() + "\n")
@@ -103,9 +120,23 @@ def backfill_on_start():
 
 def schedule():
     next_attempt = 0.0
+    midday_published = None
+    midday_codes = set()
     while True:
         now = datetime.now(TAIPEI)
         minute = now.hour * 60 + now.minute
+        if now.weekday() < 5 and 13 * 60 + 33 <= minute < 14 * 60 + 15:
+            try:
+                quotes = checked_snapshot(read_json(CLOSE_FILE), now)["quotes"]
+                codes = {stock["code"] for stock in read_json(ROOT / "watchlist.json")}
+                available = codes & quotes.keys()
+                improved = midday_published != now.date() or available > midday_codes
+                if improved and available and (codes <= available or minute >= 13 * 60 + 58):
+                    if run_script("report.py", "--json-report", str(JSON_REPORT)) == 0:
+                        midday_published = now.date()
+                        midday_codes = available
+            except (*SNAPSHOT_ERRORS, subprocess.TimeoutExpired):
+                pass
         if now.weekday() < 5 and 18 * 60 + 15 <= minute <= 21 * 60 and time.monotonic() >= next_attempt:
             next_attempt = time.monotonic() + 15 * 60
             try:
@@ -205,6 +236,23 @@ class ReportHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             self.respond(HTTPStatus.OK, b"ok\n")
+            return
+        if self.path == LATEST_PATH:
+            if not self.has_token(self.server.signal_read_authorization):
+                self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
+                return
+            try:
+                payload = read_json(JSON_REPORT)
+                payload["stale"] = payload["trade_date"] != datetime.now(TAIPEI).date().isoformat()
+                payload["research_current"] = (
+                    RESEARCH_VERSION.is_file()
+                    and payload["research_version"] == RESEARCH_VERSION.read_text().strip()
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE, b"JSON report not ready\n")
+                return
+            self.respond(HTTPStatus.OK, json.dumps(payload, ensure_ascii=False).encode(),
+                         "application/json; charset=utf-8")
             return
         if self.path == CLOSE_PATH:
             if not self.has_token(self.server.signal_read_authorization):

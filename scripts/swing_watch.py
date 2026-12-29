@@ -41,7 +41,7 @@ def assess_swing(history, net_shares, product_recent):
     return technical, entry, exit_review
 
 
-def swing_lines(watchlist, events, db, today, chips, current_codes):
+def swing_lines(watchlist, events, db, today, chips, current_codes, quotes=None):
     from datetime import date, timedelta
 
     lower = (date.fromisoformat(today) - timedelta(days=14)).isoformat()
@@ -74,6 +74,18 @@ def swing_lines(watchlist, events, db, today, chips, current_codes):
         else:
             technical, entry, exit_review = assess_swing(
                 history, net if isinstance(net, int) else None, bool(latest)
+            )
+        if quotes is not None:
+            gaps = [gap for gap in (
+                quotes[code]["quote_gap"],
+                "當日法人待更新" if not isinstance(net, int) else None,
+                f"均線樣本 {len(history)}/11" if len(history) < 11 else None,
+            ) if gap]
+            quotes[code].update(
+                code=code, name=stock["name"], market=market, technical=technical,
+                institutional_net_shares=net if isinstance(net, int) else None,
+                institutional_date=market_chips.get("date"),
+                entry=entry, exit=exit_review, reasons=[catalyst, technical, flow], gaps=gaps,
             )
         lines.append(
             f"| {code} {stock['name']} | {catalyst} | {technical} | {flow} | {entry} | {exit_review} |"
