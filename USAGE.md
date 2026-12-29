@@ -56,3 +56,5 @@ Blueprint 另有獨立的 Starter Background Worker，預設只測力旺（3529�
 - Blueprint 的環境群組只共享日報資料 API 的專用 Token。富邦資料只放 Worker。Worker 使用 HTTPS 讀取日線、上一行情日法人籌碼、觀察名單和事件。
 - 平日 09:01 起對已收完的 1 分 K 評估，包含 13:29 的 K 棒。若需要跳過休市日，設定 `PQC_CLOSED_DATES` 為以逗號分隔的 YYYY-MM-DD；即使沒有設定，也只會對當日且相符的 K 棒判斷。
 - 先從 Worker Logs 驗證相鄰分鐘的 `valid` 都為 1。正式放大時，將 `PQC_SYMBOLS` 設為 ALL 以讀取整份名單，或設定逗號分隔的代號。日線不足或法人資料日期不符時顯示「待補資料」；每分鐘結果目前只寫到 Render Logs。
+
+日報服務啟動時從 TWSE／TPEx 回補前 11 個有效行情日與最近行情日的法人籌碼，存入 /var/data。回補可重跑，已儲存日線不會覆寫。盤中 Worker 在資料未到齊時繼續標示待補資料。

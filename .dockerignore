@@ -13,3 +13,4 @@ scripts/*
 !Dockerfile.worker
 !scripts/intraday_watch.py
 !scripts/render_intraday_worker.py
+!scripts/backfill_history.py
