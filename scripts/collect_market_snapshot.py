@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import sys
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -47,6 +49,22 @@ def collect_market(market, session):
     return rows, error, source
 
 
+def request_chips(url, market):
+    request = Request(url, headers={"Accept": "application/json"})
+    for attempt, delay in enumerate((2, 5, 0), start=1):
+        try:
+            with urlopen(request, timeout=15) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if not delay or error.code not in (408, 429, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, ConnectionError, URLError):
+            if not delay:
+                raise
+        print(f"{market}：法人籌碼第 {attempt} 次請求失敗，{delay} 秒後重試", flush=True)
+        sleep(delay)
+
+
 def collect_chips(market, session):
     day = session.strftime("%Y%m%d")
     if market == "TWSE":
@@ -57,8 +75,7 @@ def collect_chips(market, session):
                f"?date={session:%Y/%m/%d}&type=Daily&response=json")
         code_field, net_field = "代號", "三大法人買賣超股數合計"
     try:
-        with urlopen(Request(url, headers={"Accept": "application/json"}), timeout=15) as response:
-            payload = json.load(response)
+        payload = request_chips(url, market)
         if payload.get("date") != day or payload.get("stat", "").lower() != "ok":
             return {}
         for table in payload.get("tables", [payload]):

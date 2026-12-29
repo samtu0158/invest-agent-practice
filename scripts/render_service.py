@@ -18,12 +18,14 @@ import time
 from zoneinfo import ZoneInfo
 
 from backfill_history import CHIP_HISTORY
+from signal_feed import MAX_BODY, SIGNALS_PATH, checked_batch, read_batch, record_batch
 from report import PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json, write_atomic
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 SCRIPTS = PROJECT_ROOT / "scripts"
 MARKER = ROOT / "render_completed.txt"
 REPORT = ROOT / "latest.html"
+SIGNAL_DB = ROOT / "intraday_signals.sqlite3"
 
 
 def initialize_data():
@@ -157,14 +159,53 @@ class ReportHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def has_token(self, expected):
+        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        return bool(expected and secrets.compare_digest(supplied, expected))
+
+    def do_POST(self):
+        if self.path != SIGNALS_PATH:
+            self.respond(HTTPStatus.NOT_FOUND, b"Not found\n")
+            return
+        if not self.has_token(self.server.worker_authorization):
+            self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_BODY:
+                raise ValueError("invalid body length")
+            data = json.loads(self.rfile.read(size))
+            batch = checked_batch(data, datetime.now(TAIPEI))
+            record_batch(SIGNAL_DB, batch)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            self.respond(HTTPStatus.BAD_REQUEST, b"Invalid signal batch\n")
+            return
+        except (OSError, sqlite3.Error):
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, b"Signal store unavailable\n")
+            return
+        self.respond(HTTPStatus.NO_CONTENT, b"")
+
     def do_GET(self):
         if self.path == "/healthz":
             self.respond(HTTPStatus.OK, b"ok\n")
             return
+        if self.path == SIGNALS_PATH:
+            if not self.has_token(self.server.signal_read_authorization):
+                self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
+                return
+            try:
+                batch = read_batch(SIGNAL_DB, datetime.now(TAIPEI))
+            except (OSError, ValueError, sqlite3.Error):
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE, b"Signal store unavailable\n")
+                return
+            if batch is None:
+                self.respond(HTTPStatus.NOT_FOUND, b"No signal yet\n")
+                return
+            self.respond(HTTPStatus.OK, json.dumps(batch, ensure_ascii=False).encode(),
+                         "application/json; charset=utf-8")
+            return
         if self.path == "/api/v1/intraday-context":
-            expected = self.server.worker_authorization
-            supplied = self.headers.get("Authorization", "").encode("utf-8")
-            if not expected or not secrets.compare_digest(supplied, expected):
+            if not self.has_token(self.server.worker_authorization):
                 self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
                 return
             try:
@@ -209,6 +250,8 @@ def main():
     server.authorization = b"Basic " + token
     worker_token = os.environ.get("PQC_CONTEXT_TOKEN")
     server.worker_authorization = f"Bearer {worker_token}".encode() if worker_token else None
+    read_token = os.environ.get("PQC_SIGNALS_READ_TOKEN")
+    server.signal_read_authorization = f"Bearer {read_token}".encode() if read_token else None
     threading.Thread(target=backfill_on_start, daemon=True).start()
     threading.Thread(target=schedule, daemon=True).start()
     with server:
