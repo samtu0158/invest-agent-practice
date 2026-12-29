@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from intraday_watch import MINUTE, TAIPEI, completed_bars, evaluate, product_recent
+from signal_feed import SIGNALS_PATH
 
 STOP = Event()
 CONTEXT_PATH = "/api/v1/intraday-context"
@@ -69,6 +70,16 @@ def read_context(url, token, expected):
     if context["session"] != expected.date().isoformat():
         raise ValueError("研究資料交易日不符")
     return context
+
+
+def publish_batch(url, token, batch):
+    request = Request(url + SIGNALS_PATH,
+                      data=json.dumps(batch, ensure_ascii=False).encode("utf-8"),
+                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                      method="POST")
+    with build_opener(NoRedirect).open(request, timeout=8) as response:
+        if response.status != 204:
+            raise RuntimeError("訊號寫入失敗")
 
 
 def assess_cycle(client, context, expected, symbols):
@@ -153,9 +164,14 @@ def main():
                     context = read_context(url, token, expected)
                     reports = assess_cycle(client, context, expected, symbols)
                     valid = sum(item["bar"] for item in reports)
-                    print(json.dumps({"minute": expected.isoformat(), "valid": valid,
-                                      "count": len(reports), "signals": reports},
-                                     ensure_ascii=False), flush=True)
+                    batch = {"minute": expected.isoformat(), "valid": valid,
+                             "count": len(reports), "signals": reports}
+                    print(json.dumps(batch, ensure_ascii=False), flush=True)
+                    if reports:
+                        try:
+                            publish_batch(url, token, batch)
+                        except (OSError, RuntimeError) as error:
+                            print(f"分鐘訊號暫未發布（{type(error).__name__}）。", flush=True)
                     if args.once:
                         return 0 if valid else 1
                     if not valid:

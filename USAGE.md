@@ -58,3 +58,11 @@ Blueprint 另有獨立的 Starter Background Worker，預設只測力旺（3529�
 - 先從 Worker Logs 驗證相鄰分鐘的 `valid` 都為 1。正式放大時，將 `PQC_SYMBOLS` 設為 ALL 以讀取整份名單，或設定逗號分隔的代號。日線不足或法人資料日期不符時顯示「待補資料」；每分鐘結果目前只寫到 Render Logs。
 
 日報服務啟動時從 TWSE／TPEx 回補前 11 個有效行情日與最近行情日的法人籌碼，存入 /var/data。回補可重跑，已儲存日線不會覆寫。盤中 Worker 在資料未到齊時繼續標示待補資料。
+
+## Codex 讀取盤中訊號
+
+盤中 Worker 將每輪判斷發布到日報服務的 /api/v1/intraday-signals。日報服務只保留最新一輪，從持久磁碟提供 JSON，並以 stale 標記是否已超過三分鐘。資料包含分鐘、行情覆蓋率、代號、判斷與原因。Worker 使用既有工作資料 Token 寫入。唯讀 Token 無法寫入或讀取研究資料接口。
+
+在 Render 日報服務的 Environment 查看 Blueprint 產生的 PQC_SIGNALS_READ_TOKEN。在 Mac「鑰匙圈存取」的登入鑰匙圈新增密碼項目，名稱與帳號都用 pqc-render-signals-read，密碼為該 Token。完成後執行 python3 scripts/read_render_signals.py。可讓 Codex Automation 執行同一指令並摘要其 JSON；只有 stale 為 false 時才視為正在更新。請先在該 Automation 實測 HTTPS 網路權限及鑰匙圈存取。富邦憑證仍由盤中 Worker 管理。
+
+法人資料的暫時網路錯誤和指定 HTTP 錯誤會針對失敗市場重試，間隔 2 秒及 5 秒。日期不符或當日尚無資料依既有盤後排程再查。
