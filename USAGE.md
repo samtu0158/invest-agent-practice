@@ -46,3 +46,13 @@ Render Blueprint 放在此目錄根層。部署到專用 Git repo，讓 Render �
 ```sh
 python scripts/render_service.py --once
 ```
+
+## Render 盤中唯讀 Worker
+
+Blueprint 另有獨立的 Starter Background Worker，預設只測力旺（3529）。合併或同步 Blueprint 會新增計費服務。確認費用前，請保留在獨立分支。
+
+- 在 Worker 的 Environment 輸入唯讀行情專用的 `FUBON_LOGIN_ID`、`FUBON_API_KEY`，以及需要時的 `FUBON_CERT_PASSWORD`。
+- 把 .pfx 的 Base64 內容貼到 Worker 的 Secret Files，檔名為 `fubon-cert.b64`。程式以權限 0600 暫存解碼後的檔案，結束連線時清理。富邦金鑰的 IP 白名單應涵蓋核准的 Worker 對外 IP。
+- Blueprint 的環境群組只共享日報資料 API 的專用 Token。富邦資料只放 Worker。Worker 使用 HTTPS 讀取日線、上一行情日法人籌碼、觀察名單和事件。
+- 平日 09:01 起對已收完的 1 分 K 評估，包含 13:29 的 K 棒。若需要跳過休市日，設定 `PQC_CLOSED_DATES` 為以逗號分隔的 YYYY-MM-DD；即使沒有設定，也只會對當日且相符的 K 棒判斷。
+- 先從 Worker Logs 驗證相鄰分鐘的 `valid` 都為 1。正式放大時，將 `PQC_SYMBOLS` 設為 ALL 以讀取整份名單，或設定逗號分隔的代號。日線不足或法人資料日期不符時顯示「待補資料」；每分鐘結果目前只寫到 Render Logs。

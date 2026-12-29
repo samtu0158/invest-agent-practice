@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -97,6 +98,33 @@ def schedule():
         time.sleep(30)
 
 
+def intraday_context(session):
+    watchlist = read_json(ROOT / "watchlist.json")
+    events = read_json(ROOT / "events.json")
+    chips = read_json(SNAPSHOT_PATH).get("chips", {}) if SNAPSHOT_PATH.is_file() else {}
+    session = session.isoformat()
+    history = {}
+    state = ROOT / "watch.sqlite3"
+    if state.is_file():
+        with sqlite3.connect(state.as_uri() + "?mode=ro", uri=True) as db:
+            for stock in watchlist:
+                code = stock["code"]
+                rows = db.execute(
+                    "SELECT close, day FROM quote WHERE code=? AND day<? ORDER BY day DESC LIMIT 11",
+                    (code, session),
+                ).fetchall()
+                history[code] = rows
+    previous_session = max((rows[0][1] for rows in history.values() if rows), default=None)
+    return {
+        "session": session,
+        "watchlist": watchlist,
+        "events": events,
+        "history": history,
+        "chips": chips,
+        "previous_session": previous_session,
+    }
+
+
 class ReportHandler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -115,6 +143,20 @@ class ReportHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             self.respond(HTTPStatus.OK, b"ok\n")
+            return
+        if self.path == "/api/v1/intraday-context":
+            expected = self.server.worker_authorization
+            supplied = self.headers.get("Authorization", "").encode("utf-8")
+            if not expected or not secrets.compare_digest(supplied, expected):
+                self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n")
+                return
+            try:
+                today = datetime.now(TAIPEI).date()
+                payload = intraday_context(today)
+            except (OSError, ValueError, sqlite3.Error):
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE, b"Context not ready\n")
+                return
+            self.respond(HTTPStatus.OK, json.dumps(payload).encode(), "application/json")
             return
         if self.path not in ("/", "/latest.html"):
             self.respond(HTTPStatus.NOT_FOUND, b"Not found\n")
@@ -148,6 +190,8 @@ def main():
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), ReportHandler)
     token = base64.b64encode(f"pqc:{password}".encode("utf-8"))
     server.authorization = b"Basic " + token
+    worker_token = os.environ.get("PQC_CONTEXT_TOKEN")
+    server.worker_authorization = f"Bearer {worker_token}".encode() if worker_token else None
     threading.Thread(target=schedule, daemon=True).start()
     with server:
         server.serve_forever()

@@ -14,3 +14,25 @@ services:
         value: /var/data
       - key: PQC_REPORT_PASSWORD
         generateValue: true
+      - fromGroup: pqc-intraday-context
+  - type: worker
+    name: pqc-watch-intraday
+    runtime: docker
+    dockerfilePath: ./Dockerfile.worker
+    plan: starter
+    region: singapore
+    envVars:
+      - fromGroup: pqc-intraday-context
+      - key: PQC_REPORT_URL
+        value: https://pqc-watch-report.onrender.com
+      - key: PQC_SYMBOLS
+        value: "3529"
+      - key: FUBON_LOGIN_ID
+        sync: false
+      - key: FUBON_API_KEY
+        sync: false
+envVarGroups:
+  - name: pqc-intraday-context
+    envVars:
+      - key: PQC_CONTEXT_TOKEN
+        generateValue: true
