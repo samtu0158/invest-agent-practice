@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: pqc-watch-report
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /healthz
+    disk:
+      name: pqc-watch-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PQC_DATA_DIR
+        value: /var/data
+      - key: PQC_REPORT_PASSWORD
+        generateValue: true

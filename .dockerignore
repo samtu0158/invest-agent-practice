@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!scripts/
+scripts/*
+!scripts/report.py
+!scripts/report_html.py
+!scripts/swing_watch.py
+!scripts/collect_market_snapshot.py
+!scripts/render_service.py
+!watchlist.json
+!candidates.json
+!events.json

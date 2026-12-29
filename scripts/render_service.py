@@ -1,0 +1,157 @@
+"""Run the after-hours snapshot and publish an authenticated report on Render."""
+
+import argparse
+import base64
+from datetime import datetime
+from decimal import InvalidOperation
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from zoneinfo import ZoneInfo
+
+from report import PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json, write_atomic
+
+TAIPEI = ZoneInfo("Asia/Taipei")
+SCRIPTS = PROJECT_ROOT / "scripts"
+MARKER = ROOT / "render_completed.txt"
+REPORT = ROOT / "latest.html"
+
+
+def initialize_data():
+    ROOT.mkdir(parents=True, exist_ok=True)
+    for filename in ("watchlist.json", "candidates.json", "events.json"):
+        destination = ROOT / filename
+        if not destination.exists():
+            shutil.copyfile(PROJECT_ROOT / filename, destination)
+
+
+def run_script(filename):
+    return subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / filename)],
+        stdin=subprocess.DEVNULL, cwd=PROJECT_ROOT, timeout=90, check=False,
+    ).returncode
+
+
+def refresh(now, allow_partial=False):
+    result = run_script("collect_market_snapshot.py")
+    if result not in (0, 2):
+        return False
+
+    snapshot = read_json(SNAPSHOT_PATH)
+    session = now.date()
+    captured = datetime.fromisoformat(snapshot["captured_at"]).astimezone(TAIPEI)
+    if captured.date() != session:
+        return False
+
+    watchlist = read_json(ROOT / "watchlist.json")
+    markets = {stock["market"] for stock in watchlist}
+    current_codes = set()
+    for stock in watchlist:
+        market = stock["market"]
+        row = snapshot["markets"].get(market, {}).get(stock["code"])
+        if row is None:
+            continue
+        try:
+            date_value, _, _ = quote_for(row, market, session)
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            continue
+        if date_value == session.isoformat():
+            current_codes.add(stock["code"])
+
+    chip_markets = {
+        market for market in SOURCES
+        if snapshot.get("chips", {}).get(market, {}).get("date") == session.isoformat()
+    }
+    complete = len(current_codes) == len(watchlist) and markets <= chip_markets
+    if not current_codes or (not complete and not allow_partial):
+        print("當日行情或法人籌碼尚未到齊，暫不發布。", flush=True)
+        return False
+
+    if run_script("report.py") != 0:
+        return False
+    if complete or now.hour * 60 + now.minute >= 20 * 60 + 45:
+        write_atomic(MARKER, session.isoformat() + "\n")
+    return True
+
+
+def schedule():
+    next_attempt = 0.0
+    while True:
+        now = datetime.now(TAIPEI)
+        minute = now.hour * 60 + now.minute
+        if now.weekday() < 5 and 18 * 60 + 15 <= minute <= 21 * 60 and time.monotonic() >= next_attempt:
+            next_attempt = time.monotonic() + 15 * 60
+            try:
+                completed = MARKER.read_text().strip() if MARKER.exists() else ""
+                if completed != now.date().isoformat():
+                    refresh(now, allow_partial=minute >= 20 * 60 + 45)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+                print(f"盤後排程失敗（{type(error).__name__}）", file=sys.stderr, flush=True)
+        time.sleep(30)
+
+
+class ReportHandler(BaseHTTPRequestHandler):
+    timeout = 10
+
+    def respond(self, status, body, content_type="text/plain; charset=utf-8", authenticate=False):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if authenticate:
+            self.send_header("WWW-Authenticate", 'Basic realm="PQC Watch"')
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            self.respond(HTTPStatus.OK, b"ok\n")
+            return
+        if self.path not in ("/", "/latest.html"):
+            self.respond(HTTPStatus.NOT_FOUND, b"Not found\n")
+            return
+        authorization = self.headers.get("Authorization", "").encode("utf-8")
+        if not secrets.compare_digest(authorization, self.server.authorization):
+            self.respond(HTTPStatus.UNAUTHORIZED, b"Authentication required\n", authenticate=True)
+            return
+        try:
+            report = REPORT.read_bytes()
+        except FileNotFoundError:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, b"Report not ready\n")
+            return
+        self.respond(HTTPStatus.OK, report, "text/html; charset=utf-8")
+
+    do_HEAD = do_GET
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="Collect and render once without opening an HTTP port")
+    args = parser.parse_args()
+    initialize_data()
+
+    if args.once:
+        return 0 if refresh(datetime.now(TAIPEI), allow_partial=True) else 1
+
+    password = os.environ.get("PQC_REPORT_PASSWORD")
+    if not password:
+        parser.error("PQC_REPORT_PASSWORD must be set")
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), ReportHandler)
+    token = base64.b64encode(f"pqc:{password}".encode("utf-8"))
+    server.authorization = b"Basic " + token
+    threading.Thread(target=schedule, daemon=True).start()
+    with server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,129 @@
+[
+  {
+    "code": "3529",
+    "name": "力旺",
+    "market": "TPEx",
+    "watch": "PQC 授權轉權利金",
+    "stage": "HSM 授權與量產待確認",
+    "baseline": "2026 Q1 法說將 HSM 正式授權終端客戶導入量產列為通過 NIST 驗證後的安排。追蹤後續正式授權、量產及 PQC 專屬權利金。",
+    "source": "https://www.ememory.com.tw/Content/Upload/files/Webcastconference/2026/Q1/2026%20Q1%20Investor%20Conference%20Transcript_zh_20260508.pdf"
+  },
+  {
+    "code": "5274",
+    "name": "信驊",
+    "market": "TPEx",
+    "watch": "PQC BMC 採用與出貨",
+    "stage": "產品已公布",
+    "baseline": "官網列出支援 PQC 的 AST2705 等型號與生產時程，待確認客戶採用和出貨。",
+    "source": "https://www.aspeedtech.com/tw/server/"
+  },
+  {
+    "code": "2344",
+    "name": "華邦電",
+    "market": "TWSE",
+    "watch": "Secure Flash 客戶採用",
+    "stage": "產品已公布",
+    "baseline": "官方 W77Q／W77T 產品線揭露 PQC 支援，待確認具名客戶或出貨規模。",
+    "source": "https://www.winbond.com/hq/product/code-storage-flash/trustme-secure/?__locale=zh_TW"
+  },
+  {
+    "code": "7765",
+    "name": "中華資安",
+    "market": "TWSE",
+    "watch": "首個付費遷移專案",
+    "stage": "服務規劃",
+    "baseline": "管理層預計 2027 Q1 展開 PQC 遷移與 WAF 專案，待確認正式推出和付費案例。",
+    "source": "https://www.moneydj.com/KMDJ/news/newsviewer.aspx?a=3eabf940-3ba1-41d4-949d-60951ea21e57"
+  },
+  {
+    "code": "6590",
+    "name": "普鴻",
+    "market": "TPEx",
+    "watch": "客戶交付、訂單金額與營收認列",
+    "stage": "產品已發布／管理層披露下單",
+    "baseline": "官網已發布 PQC 產品布局，NIST A9146 對應軟體密碼函式庫。媒體引述管理層稱 4 至 5 家非金融客戶已下單導入，訂單金額與營收認列待確認。",
+    "source": "https://www.provision.com.tw/%E6%99%AE%E9%B4%BB%E8%B3%87%E8%A8%8A%E7%99%BC%E8%A1%A8%E3%80%8Cpqc-inside-by-provision%E3%80%8D%E7%94%A2%E5%93%81%E5%B8%83%E5%B1%80-%E4%BB%A5%E5%9C%8B%E9%9A%9B%E9%A9%97%E8%AD%89%E6%BC%94%E7%AE%97/",
+    "added_on": "2026-12-28",
+    "evidence_date": "2026-10-08",
+    "admission_reason": "官方已發布具體產品布局。",
+    "additional_sources": [
+      "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?validation=41756",
+      "https://m.moneydj.com/news/twStock/d52f6dcc-f3e8-4dc1-b3e4-3dde9bb5fc4d"
+    ]
+  },
+  {
+    "code": "8299",
+    "name": "群聯",
+    "market": "TPEx",
+    "watch": "客戶測試轉正式採用、出貨規模及 IP 授權",
+    "stage": "控制晶片量產／客戶測試",
+    "baseline": "公司宣布多款 PQC SSD 控制晶片已量產，國際大型客戶已開始測試。",
+    "source": "https://www.phison.com/zh-tw/phison-launches-multiple-pqc-ssd-controllers-powered-by-its-proprietary-pqc-ip-technology/",
+    "added_on": "2026-12-28",
+    "evidence_date": "來源頁面未標註明確日期",
+    "admission_reason": "官方已公告控制晶片量產。"
+  },
+  {
+    "code": "8272",
+    "name": "全景軟體",
+    "market": "TPEx",
+    "watch": "上線案例擴大、付費模式及新增客戶",
+    "stage": "方案已推出／管理層披露上線",
+    "baseline": "公司公開 PQC-ready CodeSign 與半導體合作。媒體引述管理層稱三家半導體及科技製造客戶的後量子安控系統已上線。",
+    "source": "https://www.changingtec.com/news_detail.jsp?item_id=356",
+    "added_on": "2026-12-28",
+    "evidence_date": "2025-12-03",
+    "admission_reason": "官方已公布具體簽章方案和半導體應用。",
+    "additional_sources": [
+      "https://www.moneydj.com/kmdj/news/newsviewer.aspx?a=0ac6937d-2681-45da-b572-48e6e56b50b8&c=MB00"
+    ]
+  },
+  {
+    "code": "4919",
+    "name": "新唐",
+    "market": "TWSE",
+    "watch": "NPCX499 客戶採用及出貨",
+    "stage": "具體晶片／驗證已揭露",
+    "baseline": "公司年報揭露 NPCX499 EC 晶片通過 FIPS 140-3 認證，包含 LMS/HSS。",
+    "source": "https://www.nuvoton.com/export/sites/nuvoton/.categories/stakeholder/2025-Annual-Report-CN.pdf#page=92",
+    "added_on": "2026-12-28",
+    "evidence_date": "來源頁面未標註明確日期",
+    "admission_reason": "公司年報披露具體晶片型號與認證。"
+  },
+  {
+    "code": "6263",
+    "name": "普萊德",
+    "market": "TPEx",
+    "watch": "IPCG-800x 客戶採用、標案與出貨",
+    "stage": "產品已公布",
+    "baseline": "公司列出 IPCG-800x 工業級 PQC 資安閘道器，並揭露該型號獲台灣精品獎。",
+    "source": "https://app.planet.com.tw/en/about/awards?type=1",
+    "added_on": "2026-12-28",
+    "evidence_date": "2026-11-11",
+    "admission_reason": "官方資料可核對工業級 PQC 閘道器型號。"
+  },
+  {
+    "code": "3704",
+    "name": "合勤控",
+    "market": "TWSE",
+    "watch": "勤晁保密器客戶導入、標案及出貨",
+    "stage": "子公司產品已公布",
+    "baseline": "旗下勤晁官網已公布高速後量子保密器，待確認具體客戶導入及出貨。",
+    "source": "https://www.zyxel.com/zyell/index.html",
+    "added_on": "2026-12-28",
+    "evidence_date": "來源頁面未標註明確日期",
+    "admission_reason": "子公司官網已公布具體 PQC 設備。"
+  },
+  {
+    "code": "6214",
+    "name": "精誠",
+    "market": "TWSE",
+    "watch": "具名合作轉首個付費遷移案與集團貢獻",
+    "stage": "具名策略合作",
+    "baseline": "精誠公告旗下智慧資安與池安量子資安簽署策略合作，初期聚焦政府及金融。",
+    "source": "https://tw.systex.com/nr_260429/",
+    "added_on": "2026-12-28",
+    "evidence_date": "2026-04-29",
+    "admission_reason": "集團官方公告揭露具名合作夥伴及應用方向。"
+  }
+]
