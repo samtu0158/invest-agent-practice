@@ -16,3 +16,4 @@ scripts/*
 !scripts/backfill_history.py
 !scripts/signal_feed.py
 !scripts/line_notify.py
+!scripts/close_feed.py

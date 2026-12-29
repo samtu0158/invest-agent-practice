@@ -1,12 +1,16 @@
 """Read cloud minute decisions using a dedicated token from the Mac Keychain."""
 
+import argparse
 import json
 import subprocess
 import sys
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-URL = "https://pqc-watch-report.onrender.com/api/v1/intraday-signals"
+from close_feed import CLOSE_PATH
+
+BASE_URL = "https://pqc-watch-report.onrender.com"
+SIGNALS_PATH = "/api/v1/intraday-signals"
 KEYCHAIN_ITEM = "pqc-render-signals-read"
 
 
@@ -16,6 +20,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--closing-quotes", action="store_true")
+    args = parser.parse_args()
+    url = BASE_URL + (CLOSE_PATH if args.closing_quotes else SIGNALS_PATH)
     try:
         credentials = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_ITEM,
@@ -30,7 +38,7 @@ def main():
         return 2
 
     try:
-        request = Request(URL, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        request = Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
         with build_opener(NoRedirect).open(request, timeout=12) as response:
             batch = json.load(response)
         print(json.dumps(batch, ensure_ascii=False))

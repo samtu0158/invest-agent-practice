@@ -81,3 +81,14 @@ python scripts/line_notify.py --test
 ```
 
 這會實際傳送一則有「PQC 測試」標記的私訊。Render Logs 的「已受理」僅代表 LINE API 接受，實際收到以 LINE 聊天室為準。先驗收送達與去重，再調整 14:00 日報摘要規則。
+
+## 14:00 日報的富邦收盤快照
+
+Render Worker 自台北時間 13:32 起擷取整份觀察名單的一般交易收盤價量。
+此流程涵蓋所有觀察股，盤中訊號清單仍由 `PQC_SYMBOLS` 控制。
+缺漏會重試至 14:15。Worker 使用既有 `PQC_CONTEXT_TOKEN` 寫入
+`/api/v1/closing-quotes`，Web Service 儲存於持久磁碟。
+Mac 日報透過既有唯讀 Token 讀取，亦可手動執行
+`python3 scripts/read_render_signals.py --closing-quotes` 驗證。
+程式依股票代號與交易日核對資料，富邦一般交易量換算為股，交易所當日資料到齊後優先採用。
+TWSE／TPEx 仍提供法人資料，未取得當日籌碼時保留待補標記。
