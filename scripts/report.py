@@ -181,7 +181,7 @@ def update_watchlist(watchlist, candidates, markets, today):
     return pending
 
 
-def render(args, watchlist, events, markets, db, now, pending, snapshot_markets, snapshot_sources, chips, broker_snapshot=None, broker_status=""):
+def render(args, watchlist, events, markets, db, now, pending, snapshot_markets, snapshot_sources, chips, broker_snapshot=None, broker_status="", structured=None):
     today = now.date().isoformat()
     broker_quotes = broker_snapshot["quotes"] if broker_snapshot else {}
     lines = ["# 台股 PQC 觀察報告", "",
@@ -190,6 +190,7 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
              "| 代號／公司 | 最新行情日 | 收盤 | 成交股數 | 觸發條件 | 來源 |",
              "|---|---|---:|---:|---|---|"]
     current_codes = set()
+    quotes = {}
     for stock in watchlist:
         code, market = stock["code"], stock["market"]
         url = snapshot_sources.get(market, SOURCES[market][0])
@@ -207,6 +208,14 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
         if session != today and broker:
             session, close, volume = today, Decimal(broker["close"]), broker["volume"]
             source = f"富邦 Neo（一般交易，{broker_snapshot['captured_at'][11:16]} 快照）"
+        quotes[code] = {
+            "quote_date": session,
+            "close": str(close) if session else None,
+            "volume_shares": volume if session else None,
+            "source": source,
+            "price_volume_triggers": [],
+            "quote_gap": None if session == today else "前一行情日資料" if session else failure or "缺少有效行情",
+        }
         if session is None:
             lines.append(f"{prefix} — | — | — | {failure or '缺少有效行情'} | {source} |")
             continue
@@ -231,6 +240,7 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
                     signals.append(f"成交量為前五筆平均 {volume / average:.2f} 倍")
             if len(history) < 5:
                 signals.append(f"歷史樣本 {len(history)}/5")
+        quotes[code]["price_volume_triggers"] = signals
         lines.append(f"{prefix} {session} | {close} | {volume:,} | {'；'.join(signals) or '未觸發'} | {source} |")
 
     lines.extend(["", "價量規則採已儲存快照。缺跑會造成交易日間隔，收盤比較未做除權息調整。",
@@ -242,7 +252,7 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
         label = chip_day if chip_day == today else f"當日法人待更新（快照資料日 {chip_day or '無'}）"
         lines.append(f"- {market} 三大法人｜{label}")
     lines.append("")
-    lines.extend(swing_lines(watchlist, events, db, today, chips, current_codes))
+    lines.extend(swing_lines(watchlist, events, db, today, chips, current_codes, quotes))
     lines.extend(["## 本次新增事件", ""])
     new_events = []
     for event in sorted(events, key=lambda item: (item["published"], item["id"])):
@@ -283,6 +293,14 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
                      f"{stock['stage']}｜{stock['baseline']} [基準來源]({stock['source']})")
         if latest:
             lines.append(f"  - 最新入庫事件 {latest['published']}｜{latest['stage']}｜{latest['summary']} [來源]({latest['source']})")
+    if structured is not None:
+        structured.update(
+            generated_at=now.isoformat(),
+            trade_date=max((item["quote_date"] for item in quotes.values() if item["quote_date"]), default=None),
+            report_date=today,
+            current_quotes=len(current_codes),
+            stocks=list(quotes.values()),
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -329,10 +347,23 @@ def load_closing_quotes(now):
     return snapshot, f"富邦收盤快照提供 {len(snapshot['quotes'])} 檔當日一般交易價量。交易所當日資料可用時優先採用。"
 
 
+def validate_events(events, codes):
+    ids = set()
+    for event in events:
+        parsed = urlsplit(event["source"])
+        if (date.fromisoformat(event["published"]).isoformat() != event["published"]
+                or event["code"] not in codes or parsed.scheme != "https" or not parsed.hostname
+                or not all(event[key].strip() for key in ("id", "stage", "summary"))
+                or event["id"] in ids):
+            raise ValueError(f"Invalid or duplicate event: {event.get('id')}")
+        ids.add(event["id"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, help="Offline directory containing TWSE.json and TPEx.json")
     parser.add_argument("--report", type=Path, default=ROOT / "latest.md")
+    parser.add_argument("--json-report", type=Path, help="Publish a structured report alongside Markdown")
     parser.add_argument("--state", type=Path, help="SQLite state file")
     parser.add_argument("--reviewed", action="store_true", help="Public evidence review was performed")
     args = parser.parse_args()
@@ -362,17 +393,13 @@ def main():
         events = read_json(ROOT / "events.json")
         original_count = len(watchlist)
         pending = update_watchlist(watchlist, candidates, markets, now.date())
-        codes = {item["code"] for item in watchlist}
-        for event in events:
-            parsed = urlsplit(event["source"])
-            if (date.fromisoformat(event["published"]).isoformat() != event["published"]
-                    or event["code"] not in codes or parsed.scheme != "https" or not parsed.hostname
-                    or not all(event[key].strip() for key in ("id", "stage", "summary"))):
-                parser.error(f"Invalid event: {event.get('id')}")
-        if len({event["id"] for event in events}) != len(events):
-            parser.error("Duplicate event IDs")
+        try:
+            validate_events(events, {item["code"] for item in watchlist})
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            parser.error(str(error))
+        structured = {} if args.json_report else None
         report = render(args, watchlist, events, markets, db, now, pending, snapshots, snapshot_sources, chips,
-                        broker_snapshot, broker_status)
+                        broker_snapshot, broker_status, structured)
         if len(watchlist) != original_count and not args.input_dir:
             write_atomic(watchlist_path, json.dumps(watchlist, ensure_ascii=False, indent=2) + "\n")
         report += local_check
@@ -381,6 +408,11 @@ def main():
         if html_path != args.report:
             write_atomic(html_path, html)
         write_atomic(args.report, report)
+    if args.json_report:
+        structured["markdown"] = report
+        marker = ROOT / "research_version.txt"
+        structured["research_version"] = marker.read_text().strip() if marker.is_file() else None
+        write_atomic(args.json_report, json.dumps(structured, ensure_ascii=False, allow_nan=False) + "\n")
     print(args.report)
 
 

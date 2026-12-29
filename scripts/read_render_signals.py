@@ -21,9 +21,12 @@ class NoRedirect(HTTPRedirectHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--closing-quotes", action="store_true")
+    endpoints = parser.add_mutually_exclusive_group()
+    endpoints.add_argument("--closing-quotes", dest="path", action="store_const", const=CLOSE_PATH)
+    endpoints.add_argument("--latest", dest="path", action="store_const", const="/api/v1/latest")
+    parser.set_defaults(path=SIGNALS_PATH)
     args = parser.parse_args()
-    url = BASE_URL + (CLOSE_PATH if args.closing_quotes else SIGNALS_PATH)
+    url = BASE_URL + args.path
     try:
         credentials = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_ITEM,

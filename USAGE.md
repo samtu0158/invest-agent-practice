@@ -92,3 +92,17 @@ Mac 日報透過既有唯讀 Token 讀取，亦可手動執行
 `python3 scripts/read_render_signals.py --closing-quotes` 驗證。
 程式依股票代號與交易日核對資料，富邦一般交易量換算為股，交易所當日資料到齊後優先採用。
 TWSE／TPEx 仍提供法人資料，未取得當日籌碼時保留待補標記。
+
+## Codex 與 Render 的研究交接
+
+Codex 查證後將 `watchlist.json`、`candidates.json`、`events.json` 的更新一起提交到部署分支。
+合併到 `main` 並部署後，Render 啟動時先驗證三份檔案，再將內容版本不同的研究檔複製到持久磁碟。
+`research_version.txt` 記錄匯入版本，行情資料庫與通知紀錄沿用原檔。
+部署同一版研究資料時，保留 Render 已產生的檔案狀態。
+
+Render 取得收盤快照後提供初版日報，晚間依交易所價量及法人資料更新。
+Mac 可執行 `python3 scripts/read_render_signals.py --latest` 呼叫
+`GET /api/v1/latest`，沿用鑰匙圈項目 `pqc-render-signals-read`。
+回傳 JSON 包含報告日期、最新行情日、研究版本、各檔價量和籌碼、進出場觀察、理由、缺漏與 Markdown。
+`stale` 代表行情日與查詢日不同，`research_current` 代表報告採用目前匯入的研究版本。
+端點在首份 JSON 日報完成前回傳 HTTP 503。
