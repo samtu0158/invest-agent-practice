@@ -6,6 +6,8 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
+from line_notify import enqueue_transitions
+
 TAIPEI = ZoneInfo("Asia/Taipei")
 SIGNALS_PATH = "/api/v1/intraday-signals"
 SIGNAL_STATES = {"待補資料", "進場候選", "出場觀察（若持有）", "續看"}
@@ -39,13 +41,13 @@ def checked_batch(payload, now):
                 count=len(normalized), signals=normalized)
 
 
-def record_batch(path, batch):
+def record_batch(path, batch, notify_at=None):
     ready = sum(row["status"] != "待補資料" for row in batch["signals"])
     with sqlite3.connect(path, timeout=5) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS latest (
                    id INTEGER PRIMARY KEY CHECK (id=1), minute TEXT NOT NULL,
                    valid INTEGER NOT NULL, ready INTEGER NOT NULL, body TEXT NOT NULL)""")
-        db.execute("""INSERT INTO latest VALUES (1, ?, ?, ?, ?)
+        result = db.execute("""INSERT INTO latest VALUES (1, ?, ?, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET minute=excluded.minute, valid=excluded.valid,
                    ready=excluded.ready, body=excluded.body
                    WHERE excluded.minute > latest.minute OR
@@ -54,12 +56,16 @@ def record_batch(path, batch):
                      (excluded.valid = latest.valid AND excluded.ready > latest.ready)))""",
                    (batch["minute"], batch["valid"], ready,
                     json.dumps(batch, ensure_ascii=False)))
+        if result.rowcount and notify_at is not None:
+            enqueue_transitions(db, batch, notify_at)
 
 
 def read_batch(path, now):
     if not path.is_file():
         return None
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='latest'").fetchone():
+            return None
         row = db.execute("SELECT body FROM latest WHERE id=1").fetchone()
     if not row:
         return None

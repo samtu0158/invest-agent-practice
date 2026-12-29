@@ -66,3 +66,18 @@ Blueprint 另有獨立的 Starter Background Worker，預設只測力旺（3529�
 在 Render 日報服務的 Environment 查看 Blueprint 產生的 PQC_SIGNALS_READ_TOKEN。在 Mac「鑰匙圈存取」的登入鑰匙圈新增密碼項目，名稱與帳號都用 pqc-render-signals-read，密碼為該 Token。完成後執行 python3 scripts/read_render_signals.py。可讓 Codex Automation 執行同一指令並摘要其 JSON；只有 stale 為 false 時才視為正在更新。請先在該 Automation 實測 HTTPS 網路權限及鑰匙圈存取。富邦憑證仍由盤中 Worker 管理。
 
 法人資料的暫時網路錯誤和指定 HTTP 錯誤會針對失敗市場重試，間隔 2 秒及 5 秒。日期不符或當日尚無資料依既有盤後排程再查。
+
+
+## LINE 盤中私訊
+
+在日報 Web Service `pqc-watch-report` 的 Environment 設定 `PQC_LINE_CHANNEL_ACCESS_TOKEN` 和 `PQC_LINE_USER_ID`。收件人僅接受 LINE 個人 userId（U 開頭），使用同一個 Messaging API channel 所認得的 userId。憑證不放 GitHub，不共用到富邦 Worker。未設定完整時，現有訊號 API 照常運作。
+
+LINE 通知只在資料未過期且有效的「進場候選」或「出場觀察」新出現時排入。相同狀態不重送，缺資料不清除前次有效狀態。SQLite 把訊號狀態及待送佇列保存在日報服務既有的持久磁碟。重試沿用同一 LINE Retry Key，過期或被新狀態取代的待送通知會移除。
+
+完成設定並部署後，要驗證收件時，請在日報服務的 Render Shell 執行：
+
+```sh
+python scripts/line_notify.py --test
+```
+
+這會實際傳送一則有「PQC 測試」標記的私訊。Render Logs 的「已受理」僅代表 LINE API 接受，實際收到以 LINE 聊天室為準。先驗收送達與去重，再調整 14:00 日報摘要規則。
