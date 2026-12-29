@@ -28,7 +28,7 @@ services:
       - key: PQC_REPORT_URL
         value: https://pqc-watch-report.onrender.com
       - key: PQC_SYMBOLS
-        value: "3529"
+        value: "ALL"
       - key: FUBON_LOGIN_ID
         sync: false
       - key: FUBON_API_KEY
