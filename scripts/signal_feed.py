@@ -41,7 +41,7 @@ def checked_batch(payload, now):
                 count=len(normalized), signals=normalized)
 
 
-def record_batch(path, batch, notify_at=None):
+def record_batch(path, batch, notify_at=None, stock_names=None):
     ready = sum(row["status"] != "待補資料" for row in batch["signals"])
     with sqlite3.connect(path, timeout=5) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS latest (
@@ -57,7 +57,7 @@ def record_batch(path, batch, notify_at=None):
                    (batch["minute"], batch["valid"], ready,
                     json.dumps(batch, ensure_ascii=False)))
         if result.rowcount and notify_at is not None:
-            enqueue_transitions(db, batch, notify_at)
+            enqueue_transitions(db, batch, notify_at, stock_names)
 
 
 def read_batch(path, now):
