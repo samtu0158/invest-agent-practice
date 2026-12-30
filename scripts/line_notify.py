@@ -39,7 +39,7 @@ def create_tables(db):
                expires REAL NOT NULL, next_attempt REAL NOT NULL, attempts INTEGER NOT NULL)""")
 
 
-def enqueue_transitions(db, batch, now):
+def enqueue_transitions(db, batch, now, stock_names=None):
     minute = datetime.fromisoformat(batch["minute"])
     age = (now - minute).total_seconds()
     if not 60 <= age <= MAX_AGE:
@@ -61,7 +61,9 @@ def enqueue_transitions(db, batch, now):
         )
         db.execute("DELETE FROM line_outbox WHERE code=?", (code,))
         if status in PUSH_STATES:
-            body = f"{minute:%m/%d %H:%M}（台北）｜{code}｜{status}\n{row['reason']}"
+            name = (stock_names or {}).get(code)
+            label = f"{code} {name}" if name else code
+            body = f"{minute:%m/%d %H:%M}（台北）｜{label}｜{status}\n{row['reason']}"
             db.execute("INSERT INTO line_outbox VALUES (?, ?, ?, ?, ?, 0)",
                        (str(uuid4()), code, body, minute.timestamp() + MAX_AGE, now.timestamp()))
 

@@ -224,7 +224,14 @@ class ReportHandler(BaseHTTPRequestHandler):
                     write_atomic(CLOSE_FILE, json.dumps(snapshot))
             else:
                 batch = checked_batch(data, now)
-                record_batch(SIGNAL_DB, batch, notify_at=now if self.server.notify_line else None)
+                stock_names = None
+                if self.server.notify_line:
+                    stock_names = {
+                        stock["code"]: stock["name"]
+                        for stock in read_json(ROOT / "watchlist.json")
+                    }
+                record_batch(SIGNAL_DB, batch, notify_at=now if self.server.notify_line else None,
+                             stock_names=stock_names)
         except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
             self.respond(HTTPStatus.BAD_REQUEST, b"Invalid signal batch\n")
             return
