@@ -3,13 +3,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
+import os
+import subprocess
 import sys
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from report import SNAPSHOT_PATH, SOURCES, TWSE_MI_INDEX, load_market, write_atomic
+from report import (
+    PROJECT_ROOT, RENDER_SNAPSHOT_PATH, REPORT_STATUS_PATH, SNAPSHOT_PATH, SOURCES, TWSE_MI_INDEX,
+    load_market, read_json, write_atomic,
+)
 
 
 def load_twse_close(session):
@@ -96,12 +101,63 @@ def collect_chips(market, session):
     return {}
 
 
+def collect_render_endpoint(option):
+    command = [sys.executable, "-B", str(PROJECT_ROOT / "scripts/read_render_signals.py")]
+    if option:
+        command.append(option)
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=28, check=False)
+        if result.returncode:
+            detail = result.stderr.strip()
+            if detail.startswith(("Render 訊號讀取失敗（", "無法讀取本機盤中訊號唯讀 Token")):
+                return None, detail
+            return None, f"Render 讀取失敗（結束碼 {result.returncode}）"
+        payload = json.loads(result.stdout)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Render response")
+        return payload, ""
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None, "Render 讀取失敗、逾時或格式無法辨識"
+
+
+def save_render_snapshot(jobs, tz):
+    snapshot = {"captured_at": datetime.now(tz).isoformat(), "errors": {}}
+    for key, job in jobs.items():
+        payload, error = job.result()
+        if error:
+            snapshot["errors"][key] = error
+        else:
+            snapshot[key] = payload
+    write_atomic(RENDER_SNAPSHOT_PATH, json.dumps(snapshot, ensure_ascii=False) + "\n")
+    print(f"Render 快照：取得 {len(jobs) - len(snapshot['errors'])}/{len(jobs)} 個端點", flush=True)
+
+
 def main():
     markets = {}
     sources = {}
     tz = ZoneInfo("Asia/Taipei")
-    session = datetime.now(tz).date()
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    now = datetime.now(tz)
+    session = now.date()
+    local = sys.platform == "darwin" and not os.environ.get("PQC_DATA_DIR")
+    evening = local and 18 * 60 + 20 <= now.hour * 60 + now.minute <= 21 * 60 + 15
+    if evening:
+        try:
+            prior = read_json(REPORT_STATUS_PATH)
+        except (OSError, ValueError):
+            prior = {}
+        if prior.get("date") == session.isoformat() and prior.get("status") == "published":
+            print("今日正式日報已發布。", flush=True)
+            return 0
+    with ThreadPoolExecutor(max_workers=7) as executor:
+        render_jobs = {}
+        if local:
+            render_jobs = {
+                key: executor.submit(collect_render_endpoint, option)
+                for key, option in (
+                    ("latest", "--latest"), ("signals", None), ("closing_quotes", "--closing-quotes")
+                )
+            }
         chip_jobs = {market: executor.submit(collect_chips, market, session) for market in SOURCES}
         results = executor.map(lambda market: collect_market(market, session), SOURCES)
         for market, (rows, error, source) in zip(SOURCES, results):
@@ -119,8 +175,11 @@ def main():
             else:
                 print(f"{market}：尚無同日法人籌碼", file=sys.stderr)
 
-    if not markets:
-        return 1
+    if render_jobs:
+        try:
+            save_render_snapshot(render_jobs, tz)
+        except OSError as error:
+            print(f"Render 快照寫入失敗（{type(error).__name__}）", file=sys.stderr)
 
     snapshot = {
         "captured_at": datetime.now(tz).isoformat(),
@@ -128,7 +187,16 @@ def main():
         "sources": sources,
         "chips": chips,
     }
-    write_atomic(SNAPSHOT_PATH, json.dumps(snapshot, ensure_ascii=False) + "\n")
+    if markets or evening:
+        write_atomic(SNAPSHOT_PATH, json.dumps(snapshot, ensure_ascii=False) + "\n")
+    if evening:
+        result = subprocess.run(
+            [sys.executable, "-B", str(PROJECT_ROOT / "scripts/report.py")],
+            cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL, timeout=60, check=False,
+        )
+        return result.returncode
+    if not markets:
+        return 1
     return 0 if len(markets) == len(SOURCES) else 2
 
 

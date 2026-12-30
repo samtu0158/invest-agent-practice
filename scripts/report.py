@@ -3,13 +3,13 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import socket
 import sqlite3
 import ssl
-import subprocess
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -20,9 +20,14 @@ from close_feed import SNAPSHOT_ERRORS, checked_snapshot
 from report_html import render_html
 from swing_watch import swing_lines
 
+RESEARCH_FILES = ("watchlist.json", "candidates.json", "events.json")
+RESEARCH_HEADING = "## 本次新增事件"
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ.get("PQC_DATA_DIR", PROJECT_ROOT))
 SNAPSHOT_PATH = ROOT / "market_snapshot.json"
+REPORT_STATUS_PATH = ROOT / "daily_report_status.json"
+RENDER_SNAPSHOT_PATH = ROOT / "render_snapshot.json"
 TWSE_MI_INDEX = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 SOURCES = {
     "TWSE": ("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
@@ -253,7 +258,20 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
         lines.append(f"- {market} 三大法人｜{label}")
     lines.append("")
     lines.extend(swing_lines(watchlist, events, db, today, chips, current_codes, quotes))
-    lines.extend(["## 本次新增事件", ""])
+    lines.extend(research_lines(args, watchlist, events, db, today, pending))
+    if structured is not None:
+        structured.update(
+            generated_at=now.isoformat(),
+            trade_date=max((item["quote_date"] for item in quotes.values() if item["quote_date"]), default=None),
+            report_date=today,
+            current_quotes=len(current_codes),
+            stocks=list(quotes.values()),
+        )
+    return "\n".join(lines) + "\n"
+
+
+def research_lines(args, watchlist, events, db, today, pending):
+    lines = [RESEARCH_HEADING, ""]
     new_events = []
     for event in sorted(events, key=lambda item: (item["published"], item["id"])):
         if event["published"] <= today:
@@ -293,57 +311,126 @@ def render(args, watchlist, events, markets, db, now, pending, snapshot_markets,
                      f"{stock['stage']}｜{stock['baseline']} [基準來源]({stock['source']})")
         if latest:
             lines.append(f"  - 最新入庫事件 {latest['published']}｜{latest['stage']}｜{latest['summary']} [來源]({latest['source']})")
-    if structured is not None:
-        structured.update(
-            generated_at=now.isoformat(),
-            trade_date=max((item["quote_date"] for item in quotes.values() if item["quote_date"]), default=None),
-            report_date=today,
-            current_quotes=len(current_codes),
-            stocks=list(quotes.values()),
-        )
-    return "\n".join(lines) + "\n"
+    return lines
 
 
-def render_signal_check():
-    heading = "\n## Render 盤中訊號\n\n"
+def daily_data_gaps(watchlist, markets, chips, today, broker_quotes=None):
+    missing_quotes, missing_chips = [], []
+    for stock in watchlist:
+        code, market = stock["code"], stock["market"]
+        try:
+            current_quote = quote_for(markets[market][0][code], market, today)[0] == today.isoformat()
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            current_quote = False
+        if not current_quote and code not in (broker_quotes or {}):
+            missing_quotes.append(code)
+        flow = chips.get(market, {})
+        if flow.get("date") != today.isoformat() or type(flow.get("net", {}).get(code)) is not int:
+            missing_chips.append(f"{market} {code}")
+    gaps = []
+    if missing_quotes:
+        gaps.append("缺當日價量：" + "、".join(missing_quotes))
+    if missing_chips:
+        gaps.append("缺當日法人：" + "、".join(missing_chips))
+    return gaps
+
+
+def record_report_status(now, gaps):
+    status = {
+        "date": now.date().isoformat(),
+        "checked_at": now.isoformat(),
+        "status": "published" if not gaps else
+                  "incomplete" if (now.hour, now.minute) >= (21, 15) else "pending",
+        "gaps": gaps,
+    }
+    write_atomic(REPORT_STATUS_PATH, json.dumps(status, ensure_ascii=False) + "\n")
+
+
+def validate_render_report(payload, now, codes, version):
+    today = now.date().isoformat()
+    if payload["trade_date"] != today or payload["report_date"] != today or payload["stale"] is not False:
+        raise ValueError("Render 尚無當日日報")
+    generated = datetime.fromisoformat(payload["generated_at"])
+    if generated.tzinfo is None or generated.astimezone(now.tzinfo).date() != now.date() or generated > now:
+        raise ValueError("Render 日報產出時間不符")
+    if payload["research_current"] is not True or payload["research_version"] != version:
+        raise ValueError("Render 與本機研究版本不同")
+    stocks = payload["stocks"]
+    current = {row["code"]: row for row in stocks if row["quote_date"] == today}
+    covered = len(codes & current.keys())
+    if covered != len(codes) or len(stocks) != len(codes) or payload["current_quotes"] != len(codes):
+        raise ValueError(f"Render 當日行情覆蓋 {covered}/{len(codes)} 檔")
+    missing_chips = [row["code"] for row in current.values()
+                     if row.get("institutional_date") != today
+                     or type(row.get("institutional_net_shares")) is not int]
+    if missing_chips:
+        raise ValueError("Render 缺當日法人：" + "、".join(missing_chips))
+    for row in current.values():
+        close = Decimal(row["close"])
+        volume = row["volume_shares"]
+        if not close.is_finite() or close <= 0 or type(volume) is not int or volume < 0:
+            raise ValueError("Render 當日價量欄位無效")
+    market_report, heading, _ = payload["markdown"].partition("\n" + RESEARCH_HEADING + "\n")
+    if not heading or not market_report.startswith("# 台股 PQC 觀察報告\n"):
+        raise ValueError("Render 日報格式不符")
+    return market_report, current
+
+
+def load_render_snapshot(now):
     try:
-        result = subprocess.run(
-            [sys.executable, "-B", str(PROJECT_ROOT / "scripts/read_render_signals.py")],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, check=False,
-        )
-        if result.returncode:
-            detail = result.stderr.strip()
-            if not (detail.startswith("Render 訊號讀取失敗（")
-                    or detail == "無法讀取本機盤中訊號唯讀 Token。"):
-                detail = f"訊號讀取失敗（結束碼 {result.returncode}）。"
-            return heading + detail + "\n"
-        batch = json.loads(result.stdout)
-        freshness = "最後一筆歷史訊號" if batch["stale"] else "即時訊號"
+        snapshot = read_json(RENDER_SNAPSHOT_PATH)
+        captured = datetime.fromisoformat(snapshot["captured_at"])
+        if captured.tzinfo is None or captured > now or captured.astimezone(now.tzinfo).date() != now.date():
+            return {"errors": {"latest": "本機 Render 快照不是今天擷取"}}
+        if not isinstance(snapshot.get("errors"), dict):
+            raise ValueError("invalid snapshot errors")
+        return snapshot
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {"errors": {"latest": "本機 Render 快照尚未取得或無法解析"}}
+
+
+def load_render_report(now, watchlist, version, snapshot):
+    if "latest" not in snapshot:
+        return None, snapshot["errors"].get("latest", "本機快照沒有 Render 日報")
+    try:
+        payload = snapshot["latest"]
+        return validate_render_report(payload, now, {stock["code"] for stock in watchlist}, version), ""
+    except ValueError as error:
+        if type(error) is ValueError and str(error).startswith("Render "):
+            return None, str(error)
+        return None, "Render 日報格式無法辨識"
+    except (TypeError, KeyError, AttributeError, InvalidOperation):
+        return None, "Render 日報格式無法辨識"
+
+
+def render_signal_check(snapshot, now):
+    heading = "\n## Render 盤中訊號\n\n"
+    if "signals" not in snapshot:
+        return heading + snapshot["errors"].get("signals", "本機快照沒有 Render 盤中訊號。") + "\n"
+    try:
+        batch = snapshot["signals"]
+        minute = datetime.fromisoformat(batch["minute"])
+        stale = batch["stale"] or (now - minute).total_seconds() > 180
+        freshness = "最後一筆歷史訊號" if stale else "即時訊號"
         rows = [f"- {item['code']}｜{item['status']}｜{item['reason']}"
                 for item in batch["signals"]]
         return (heading + f"讀取成功｜{batch['minute']}｜{batch['valid']}/{batch['count']} 檔"
-                f"｜{freshness}\n\n" + "\n".join(rows) + "\n")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        return heading + "訊號讀取逾時或無法解析回應。\n"
+                f"｜{freshness}｜本機快照\n\n" + "\n".join(rows) + "\n")
+    except (ValueError, KeyError, TypeError):
+        return heading + "無法解析本機盤中訊號快照。\n"
 
 
-def load_closing_quotes(now):
-    if os.environ.get("PQC_DATA_DIR"):
-        try:
-            snapshot = checked_snapshot(read_json(ROOT / "fubon_closing_quotes.json"), now)
-        except SNAPSHOT_ERRORS:
-            return None, "富邦收盤快照尚未取得。"
-    elif sys.platform == "darwin":
-        try:
-            result = subprocess.run(
-                [sys.executable, "-B", str(PROJECT_ROOT / "scripts/read_render_signals.py"), "--closing-quotes"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25, check=True,
-            )
-            snapshot = checked_snapshot(json.loads(result.stdout), now)
-        except (subprocess.SubprocessError, *SNAPSHOT_ERRORS):
-            return None, "Render 富邦收盤快照讀取失敗或當日資料尚未發布。"
-    else:
-        return None, ""
+def load_closing_quotes(now, render_snapshot):
+    try:
+        if os.environ.get("PQC_DATA_DIR"):
+            payload = read_json(ROOT / "fubon_closing_quotes.json")
+        elif sys.platform == "darwin":
+            payload = render_snapshot["closing_quotes"]
+        else:
+            return None, ""
+        snapshot = checked_snapshot(payload, now)
+    except SNAPSHOT_ERRORS:
+        return None, "富邦收盤快照尚未取得或無法解析。"
     return snapshot, f"富邦收盤快照提供 {len(snapshot['quotes'])} 檔當日一般交易價量。交易所當日資料可用時優先採用。"
 
 
@@ -369,39 +456,83 @@ def main():
     args = parser.parse_args()
     state = args.state or ROOT / ("offline.sqlite3" if args.input_dir else "watch.sqlite3")
     now = datetime.now(ZoneInfo("Asia/Taipei"))
+    require_complete = not args.input_dir and (sys.platform == "darwin" or args.json_report is not None)
+    use_render = (sys.platform == "darwin" and not args.input_dir and not args.json_report
+                  and not os.environ.get("PQC_DATA_DIR"))
+    research = {
+        name: (ROOT / name).read_text(encoding="utf-8")
+        if (ROOT / name).is_file() or name != "candidates.json" else "[]"
+        for name in RESEARCH_FILES
+    }
+    watchlist, candidates, events = (json.loads(research[name]) for name in RESEARCH_FILES)
+    version = sha256(json.dumps(research, sort_keys=True).encode()).hexdigest()
+    render_snapshot = load_render_snapshot(now) if use_render else {}
+    cloud_report, fallback = (
+        load_render_report(now, watchlist, version, render_snapshot) if use_render else (None, "")
+    )
+    watched_codes = {stock["code"] for stock in watchlist}
+    if cloud_report and any(
+        candidate["code"] not in watched_codes
+        and candidate.get("source_grade") == "primary"
+        and candidate.get("evidence_type") in ADMISSION_EVIDENCE
+        for candidate in candidates
+    ):
+        cloud_report, fallback = None, "本次有候選公司待核對市場及納入條件"
     snapshots, snapshot_sources, chips = ({}, {}, {}) if args.input_dir else load_snapshot(now)
     markets = {market: (rows, "") for market, rows in snapshots.items()}
-    missing_markets = [market for market in SOURCES if market not in markets]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        markets.update(zip(missing_markets, executor.map(
-            lambda market: load_market(market, args.input_dir), missing_markets
-        )))
-    broker_snapshot, broker_status = (None, "") if args.input_dir else load_closing_quotes(now)
-    local_check = ""
-    if (sys.platform == "darwin" and not args.input_dir and not os.environ.get("PQC_DATA_DIR")
-            and (PROJECT_ROOT / "scripts/read_render_signals.py").is_file()):
-        local_check = render_signal_check()
+    if not cloud_report and not use_render:
+        missing_markets = [market for market in SOURCES if market not in markets]
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            markets.update(zip(missing_markets, executor.map(
+                lambda market: load_market(market, args.input_dir), missing_markets
+            )))
+    for market in SOURCES:
+        markets.setdefault(market, ({}, "交易所行情未能核對此代號與市場"))
+    broker_snapshot, broker_status = (
+        (None, "") if args.input_dir or cloud_report else load_closing_quotes(now, render_snapshot)
+    )
+    local_check = render_signal_check(render_snapshot, now) if use_render else ""
     with sqlite3.connect(state) as db:
         db.execute("CREATE TABLE IF NOT EXISTS quote (code TEXT, day TEXT, close TEXT, volume INTEGER, PRIMARY KEY (code, day))")
         db.execute("CREATE TABLE IF NOT EXISTS event_seen (id TEXT PRIMARY KEY)")
         db.execute("CREATE TABLE IF NOT EXISTS watchlist_seen (code TEXT PRIMARY KEY)")
         db.execute("BEGIN IMMEDIATE")
         watchlist_path = ROOT / "watchlist.json"
-        watchlist = read_json(watchlist_path)
-        candidates_path = ROOT / "candidates.json"
-        candidates = read_json(candidates_path) if candidates_path.exists() else []
-        events = read_json(ROOT / "events.json")
         original_count = len(watchlist)
         pending = update_watchlist(watchlist, candidates, markets, now.date())
         try:
             validate_events(events, {item["code"] for item in watchlist})
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             parser.error(str(error))
-        structured = {} if args.json_report else None
-        report = render(args, watchlist, events, markets, db, now, pending, snapshots, snapshot_sources, chips,
-                        broker_snapshot, broker_status, structured)
         if len(watchlist) != original_count and not args.input_dir:
             write_atomic(watchlist_path, json.dumps(watchlist, ensure_ascii=False, indent=2) + "\n")
+        if require_complete and not cloud_report:
+            gaps = daily_data_gaps(watchlist, markets, chips, now.date(),
+                                   broker_snapshot["quotes"] if broker_snapshot else None)
+            if gaps:
+                if fallback:
+                    gaps.insert(0, fallback)
+                record_report_status(now, gaps)
+                print("正式日報未發布｜" + "；".join(gaps))
+                return 3
+        structured = {} if args.json_report else None
+        if cloud_report:
+            market_report, quotes = cloud_report
+            today = now.date().isoformat()
+            db.executemany("INSERT OR REPLACE INTO quote VALUES (?, ?, ?, ?)", (
+                (code, today, str(Decimal(row["close"])), row["volume_shares"])
+                for code, row in quotes.items()
+            ))
+            research_report = "\n".join(research_lines(args, watchlist, events, db, today, pending))
+            report = market_report.rstrip() + "\n\n" + research_report + "\n"
+            source_note = "日報來源 **Render 日報 JSON**｜研究查證以本機本次結果為準"
+        else:
+            report = render(args, watchlist, events, markets, db, now, pending, snapshots, snapshot_sources, chips,
+                            broker_snapshot, broker_status, structured)
+            source_note = f"日報來源 **本機備援**｜{fallback}" if fallback else ""
+        if source_note:
+            title, newline, body = report.partition("\n")
+            report = title + newline + "\n" + source_note + "\n" + body
         report += local_check
         html = render_html(report)
         html_path = args.report.with_suffix(".html")
@@ -413,8 +544,11 @@ def main():
         marker = ROOT / "research_version.txt"
         structured["research_version"] = marker.read_text().strip() if marker.is_file() else None
         write_atomic(args.json_report, json.dumps(structured, ensure_ascii=False, allow_nan=False) + "\n")
+    if require_complete:
+        record_report_status(now, [])
     print(args.report)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

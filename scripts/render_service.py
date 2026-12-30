@@ -22,7 +22,7 @@ from backfill_history import CHIP_HISTORY
 from line_notify import create_tables, delivery_loop, settings as line_settings
 from signal_feed import MAX_BODY, SIGNALS_PATH, checked_batch, read_batch, record_batch
 from report import (
-    PROJECT_ROOT, ROOT, SNAPSHOT_PATH, SOURCES, quote_for, read_json,
+    PROJECT_ROOT, ROOT, SNAPSHOT_PATH, read_json,
     validate_events, validate_stocks, write_atomic,
 )
 
@@ -64,7 +64,7 @@ def run_script(filename, *arguments, timeout=90):
     ).returncode
 
 
-def refresh(now, allow_partial=False):
+def refresh(now):
     result = run_script("collect_market_snapshot.py")
     if result not in (0, 2):
         return False
@@ -75,34 +75,9 @@ def refresh(now, allow_partial=False):
     if captured.date() != session:
         return False
 
-    watchlist = read_json(ROOT / "watchlist.json")
-    markets = {stock["market"] for stock in watchlist}
-    current_codes = set()
-    for stock in watchlist:
-        market = stock["market"]
-        row = snapshot["markets"].get(market, {}).get(stock["code"])
-        if row is None:
-            continue
-        try:
-            date_value, _, _ = quote_for(row, market, session)
-        except (KeyError, TypeError, ValueError, InvalidOperation):
-            continue
-        if date_value == session.isoformat():
-            current_codes.add(stock["code"])
-
-    chip_markets = {
-        market for market in SOURCES
-        if snapshot.get("chips", {}).get(market, {}).get("date") == session.isoformat()
-    }
-    complete = len(current_codes) == len(watchlist) and markets <= chip_markets
-    if not current_codes or (not complete and not allow_partial):
-        print("當日行情或法人籌碼尚未到齊，暫不發布。", flush=True)
-        return False
-
     if run_script("report.py", "--json-report", str(JSON_REPORT)) != 0:
         return False
-    if complete or now.hour * 60 + now.minute >= 20 * 60 + 45:
-        write_atomic(MARKER, session.isoformat() + "\n")
+    write_atomic(MARKER, session.isoformat() + "\n")
     return True
 
 
@@ -120,29 +95,15 @@ def backfill_on_start():
 
 def schedule():
     next_attempt = 0.0
-    midday_published = None
-    midday_codes = set()
     while True:
         now = datetime.now(TAIPEI)
         minute = now.hour * 60 + now.minute
-        if now.weekday() < 5 and 13 * 60 + 33 <= minute < 14 * 60 + 15:
-            try:
-                quotes = checked_snapshot(read_json(CLOSE_FILE), now)["quotes"]
-                codes = {stock["code"] for stock in read_json(ROOT / "watchlist.json")}
-                available = codes & quotes.keys()
-                improved = midday_published != now.date() or available > midday_codes
-                if improved and available and (codes <= available or minute >= 13 * 60 + 58):
-                    if run_script("report.py", "--json-report", str(JSON_REPORT)) == 0:
-                        midday_published = now.date()
-                        midday_codes = available
-            except (*SNAPSHOT_ERRORS, subprocess.TimeoutExpired):
-                pass
         if now.weekday() < 5 and 18 * 60 + 15 <= minute <= 21 * 60 and time.monotonic() >= next_attempt:
             next_attempt = time.monotonic() + 15 * 60
             try:
                 completed = MARKER.read_text().strip() if MARKER.exists() else ""
                 if completed != now.date().isoformat():
-                    refresh(now, allow_partial=minute >= 20 * 60 + 45)
+                    refresh(now)
             except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
                 print(f"盤後排程失敗（{type(error).__name__}）", file=sys.stderr, flush=True)
         time.sleep(30)
@@ -323,7 +284,7 @@ def main():
     initialize_data()
 
     if args.once:
-        return 0 if refresh(datetime.now(TAIPEI), allow_partial=True) else 1
+        return 0 if refresh(datetime.now(TAIPEI)) else 1
 
     password = os.environ.get("PQC_REPORT_PASSWORD")
     if not password:
