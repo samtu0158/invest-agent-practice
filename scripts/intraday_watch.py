@@ -14,9 +14,9 @@ TAIPEI = ZoneInfo("Asia/Taipei")
 MINUTE = timedelta(minutes=1)
 
 
-def completed_bars(payload, symbol, expected):
+def minute_window(payload, symbol, expected):
     if payload.get("symbol") != symbol or payload.get("date") != expected.date().isoformat():
-        return []
+        return [], None
 
     bars = {}
     for item in payload["data"]:
@@ -33,11 +33,15 @@ def completed_bars(payload, symbol, expected):
 
     stamps = [expected - MINUTE * offset for offset in range(6)]
     if expected not in bars:
-        return []
-    return [bars[stamp] for stamp in stamps if stamp in bars]
+        return [], None
+    recent = [bars[stamp] for stamp in stamps if stamp in bars]
+    # A threshold hit must precede the two completed declines.
+    prior_peak = max((bar[0] for stamp, bar in bars.items()
+                      if stamp <= expected - 2 * MINUTE), default=None)
+    return recent, prior_peak
 
 
-def evaluate(bars, history, net, product_recent):
+def evaluate(bars, history, net, product_recent, prior_peak=None):
     if len(bars) < 6 or len(history) < 11 or net is None:
         missing = []
         if len(bars) < 6:
@@ -58,9 +62,15 @@ def evaluate(bars, history, net, product_recent):
         if price < ma10 and volume > average_volume:
             return ("出場觀察（若持有）", f"{facts}｜分鐘成交量 {volume:,} 張"
                     f"／前 5 根均量 {average_volume:,.1f} 張", "ma10_breakdown")
-        if price >= ma10 * Decimal("1.05"):
-            bias = (price / ma10 - 1) * 100
-            return "出場觀察（若持有）", f"{facts}｜正乖離 {bias:+.2f}%", "positive_bias"
+        threshold = ma10 * Decimal("1.05")
+        if prior_peak is not None and prior_peak >= threshold and bars[2][0] > previous > price:
+            peak_bias = (prior_peak / ma10 - 1) * 100
+            current_bias = (price / ma10 - 1) * 100
+            reason = (f"{facts}｜先前最高正乖離 {peak_bias:+.2f}%｜目前乖離 {current_bias:+.2f}%"
+                      f"｜連兩根分 K 收低 {bars[2][0]} → {previous} → {price} 元")
+            return "出場觀察（若持有）", reason, "positive_bias"
+        if max(price, previous, prior_peak or price) >= threshold:
+            return "續看", "曾達正乖離 5% 且上一交易日法人賣超，待連兩根分 K 收低", None
     if (product_recent and ma5 > sum(closes[1:6]) / 5 and ma10 > sum(closes[1:11]) / 10
             and ma10 <= price <= ma10 * Decimal("1.02") and price <= previous
             and volume < average_volume and net >= 0):
@@ -84,7 +94,7 @@ def run_cycle(client, selected, events, db, chips, expected):
         code, market = stock["code"], stock["market"]
         label = f"{code} {stock['name']}"
         try:
-            bars = completed_bars(client.candles(symbol=code, timeframe="1"), code, expected)
+            bars, prior_peak = minute_window(client.candles(symbol=code, timeframe="1"), code, expected)
         except (ValueError, TypeError, KeyError, AttributeError, InvalidOperation):
             bars = []
         except Exception as error:
@@ -103,7 +113,7 @@ def run_cycle(client, selected, events, db, chips, expected):
         if history and market_chips.get("date") == history[0][1]:
             net = market_chips.get("net", {}).get(code)
         launch = product_recent(events, code, expected.date())
-        status, reason, _ = evaluate(bars, history, net, launch)
+        status, reason, _ = evaluate(bars, history, net, launch, prior_peak)
         print(f"{label}｜{bars[0][0]}｜{status}｜{reason}", flush=True)
     print(f"已取得目標分鐘 K：{valid}/{len(selected)} 檔", flush=True)
     return valid
