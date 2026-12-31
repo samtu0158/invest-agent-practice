@@ -105,10 +105,13 @@ def assess_cycle(client, context, expected, symbols):
         net = None
         if previous and history and history[0][1] == previous and chips.get("date") == previous:
             net = chips.get("net", {}).get(code)
-        status, reason = evaluate(
+        status, reason, branch = evaluate(
             bars, history, net, product_recent(context["events"], code, expected.date())
         )
-        reports.append({"code": code, "bar": True, "status": status, "reason": reason})
+        row = {"code": code, "bar": True, "status": status, "reason": reason}
+        if branch:
+            row["branch"] = branch
+        reports.append(row)
     return reports
 
 
