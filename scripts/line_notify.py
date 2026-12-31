@@ -14,6 +14,10 @@ from uuid import uuid4
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
 PUSH_STATES = {"進場候選", "出場觀察（若持有）"}
+EXIT_LABELS = {
+    "positive_bias": "乖離偏高提醒（若持有）",
+    "ma10_breakdown": "跌破 10 日線觀察（若持有）",
+}
 MAX_AGE = 180
 RETRY_DELAYS = (2, 5, 15)
 
@@ -39,6 +43,11 @@ def create_tables(db):
                expires REAL NOT NULL, next_attempt REAL NOT NULL, attempts INTEGER NOT NULL)""")
 
 
+    db.execute("""CREATE TABLE IF NOT EXISTS line_exit_alert (
+               session TEXT NOT NULL, code TEXT NOT NULL, branch TEXT NOT NULL,
+               outbox_id TEXT NOT NULL, PRIMARY KEY (session, code, branch))""")
+
+
 def enqueue_transitions(db, batch, now, stock_names=None):
     minute = datetime.fromisoformat(batch["minute"])
     age = (now - minute).total_seconds()
@@ -53,19 +62,29 @@ def enqueue_transitions(db, batch, now, stock_names=None):
         previous = db.execute(
             "SELECT session, status FROM line_signal_state WHERE code=?", (code,)
         ).fetchone()
-        if previous == (session, status):
+        branch = row.get("branch")
+        if not branch and previous == (session, status):
             continue
         db.execute(
             "INSERT OR REPLACE INTO line_signal_state VALUES (?, ?, ?)",
             (code, session, status),
         )
-        db.execute("DELETE FROM line_outbox WHERE code=?", (code,))
+        db.execute("""DELETE FROM line_outbox WHERE code=? AND id NOT IN
+                    (SELECT outbox_id FROM line_exit_alert WHERE session=? AND code=?)""",
+                   (code, session, code))
         if status in PUSH_STATES:
             name = (stock_names or {}).get(code)
             label = f"{code} {name}" if name else code
-            body = f"{minute:%m/%d %H:%M}（台北）｜{label}｜{status}\n{row['reason']}"
+            identifier = str(uuid4())
+            if branch:
+                inserted = db.execute("INSERT OR IGNORE INTO line_exit_alert VALUES (?, ?, ?, ?)",
+                                      (session, code, branch, identifier))
+                if not inserted.rowcount:
+                    continue
+            heading = EXIT_LABELS.get(branch, status)
+            body = f"{minute:%m/%d %H:%M}（台北）｜{label}｜{heading}\n{row['reason']}"
             db.execute("INSERT INTO line_outbox VALUES (?, ?, ?, ?, ?, 0)",
-                       (str(uuid4()), code, body, minute.timestamp() + MAX_AGE, now.timestamp()))
+                       (identifier, code, body, minute.timestamp() + MAX_AGE, now.timestamp()))
 
 
 def push_message(token, recipient, body, retry_key):

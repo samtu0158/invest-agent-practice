@@ -46,21 +46,26 @@ def evaluate(bars, history, net, product_recent):
             missing.append(f"歷史收盤 {len(history)}/11")
         if net is None:
             missing.append("上一行情日法人籌碼")
-        return "待補資料", "、".join(missing)
+        return "待補資料", "、".join(missing), None
 
     closes = [Decimal(row[0]) for row in history]
     ma5, ma10 = sum(closes[:5]) / 5, sum(closes[:10]) / 10
     average_volume = Decimal(sum(bar[1] for bar in bars[1:])) / 5
     price, volume = bars[0]
     previous = bars[1][0]
-    if net < 0 and ((price < ma10 and volume > average_volume)
-                    or price >= ma10 * Decimal("1.05")):
-        return "出場觀察（若持有）", "跌破日均線且分鐘放量，或正乖離達 5%，上一行情日法人賣超"
+    if net < 0:
+        facts = f"分 K 收盤 {price} 元｜MA10 {ma10:.2f} 元｜上一交易日法人賣超 {-net:,} 股"
+        if price < ma10 and volume > average_volume:
+            return ("出場觀察（若持有）", f"{facts}｜分鐘成交量 {volume:,} 張"
+                    f"／前 5 根均量 {average_volume:,.1f} 張", "ma10_breakdown")
+        if price >= ma10 * Decimal("1.05"):
+            bias = (price / ma10 - 1) * 100
+            return "出場觀察（若持有）", f"{facts}｜正乖離 {bias:+.2f}%", "positive_bias"
     if (product_recent and ma5 > sum(closes[1:6]) / 5 and ma10 > sum(closes[1:11]) / 10
             and ma10 <= price <= ma10 * Decimal("1.02") and price <= previous
             and volume < average_volume and net >= 0):
-        return "進場候選", "近期產品公告、日均線上揚、分鐘回檔量縮，待確認止跌"
-    return "續看", "試行進出場條件未同時成立"
+        return "進場候選", "近期產品公告、日均線上揚、分鐘回檔量縮，待確認止跌", None
+    return "續看", "試行進出場條件未同時成立", None
 
 
 def product_recent(events, code, session):
@@ -98,7 +103,7 @@ def run_cycle(client, selected, events, db, chips, expected):
         if history and market_chips.get("date") == history[0][1]:
             net = market_chips.get("net", {}).get(code)
         launch = product_recent(events, code, expected.date())
-        status, reason = evaluate(bars, history, net, launch)
+        status, reason, _ = evaluate(bars, history, net, launch)
         print(f"{label}｜{bars[0][0]}｜{status}｜{reason}", flush=True)
     print(f"已取得目標分鐘 K：{valid}/{len(selected)} 檔", flush=True)
     return valid
