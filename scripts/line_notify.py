@@ -15,7 +15,7 @@ from uuid import uuid4
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
 PUSH_STATES = {"進場候選", "出場觀察（若持有）"}
 EXIT_LABELS = {
-    "positive_bias": "乖離偏高提醒（若持有）",
+    "positive_bias": "正乖離後轉弱提醒（若持有）",
     "ma10_breakdown": "跌破 10 日線觀察（若持有）",
 }
 MAX_AGE = 180

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from close_feed import CLOSE_END, CLOSE_PATH, CLOSE_START, normalize_quote
-from intraday_watch import MINUTE, TAIPEI, completed_bars, evaluate, product_recent
+from intraday_watch import MINUTE, TAIPEI, minute_window, evaluate, product_recent
 from signal_feed import SIGNALS_PATH
 
 STOP = Event()
@@ -90,7 +90,7 @@ def assess_cycle(client, context, expected, symbols):
         if symbols and code not in symbols:
             continue
         try:
-            bars = completed_bars(client.candles(symbol=code, timeframe="1"), code, expected)
+            bars, prior_peak = minute_window(client.candles(symbol=code, timeframe="1"), code, expected)
         except Exception as error:
             reports.append({"code": code, "bar": False, "status": "待補資料",
                             "reason": f"富邦行情錯誤（{type(error).__name__}）"})
@@ -106,7 +106,7 @@ def assess_cycle(client, context, expected, symbols):
         if previous and history and history[0][1] == previous and chips.get("date") == previous:
             net = chips.get("net", {}).get(code)
         status, reason, branch = evaluate(
-            bars, history, net, product_recent(context["events"], code, expected.date())
+            bars, history, net, product_recent(context["events"], code, expected.date()), prior_peak
         )
         row = {"code": code, "bar": True, "status": status, "reason": reason}
         if branch:
