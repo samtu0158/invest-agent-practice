@@ -6,7 +6,7 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from line_notify import EXIT_LABELS, enqueue_transitions
+from line_notify import ALERT_LABELS, enqueue_transitions
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 SIGNALS_PATH = "/api/v1/intraday-signals"
@@ -40,9 +40,23 @@ def checked_batch(payload, now):
         if "branch" in row:
             branch = row["branch"]
             if (status != "出場觀察（若持有）" or not isinstance(branch, str)
-                    or branch not in EXIT_LABELS):
+                    or branch not in {"positive_bias", "ma10_breakdown"}):
                 raise ValueError("invalid exit branch")
             item["branch"] = branch
+        if "alerts" in row:
+            alerts = row["alerts"]
+            if "branch" in row or not isinstance(alerts, list) or len(alerts) > len(ALERT_LABELS):
+                raise ValueError("invalid alerts")
+            kinds = set()
+            item["alerts"] = []
+            for alert in alerts:
+                kind, detail = alert["kind"], alert["reason"]
+                if (not isinstance(kind, str) or kind not in ALERT_LABELS or kind in kinds
+                        or not isinstance(detail, str) or len(detail) > 300
+                        or (not bar and kind != "institutional_risk")):
+                    raise ValueError("invalid alert")
+                kinds.add(kind)
+                item["alerts"].append(dict(kind=kind, reason=detail))
         normalized.append(item)
     return dict(minute=minute.isoformat(), valid=sum(row["bar"] for row in normalized),
                 count=len(normalized), signals=normalized)
