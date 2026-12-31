@@ -14,8 +14,11 @@ from uuid import uuid4
 
 PUSH_URL = "https://api.line.me/v2/bot/message/push"
 PUSH_STATES = {"進場候選", "出場觀察（若持有）"}
-EXIT_LABELS = {
-    "positive_bias": "正乖離後轉弱提醒（若持有）",
+ALERT_LABELS = {
+    "breakout": "突破觀察",
+    "overheated": "過熱觀察｜避免追高",
+    "institutional_risk": "籌碼風險提示",
+    "positive_bias": "停利觀察（若持有）",
     "ma10_breakdown": "跌破 10 日線觀察（若持有）",
 }
 MAX_AGE = 180
@@ -57,34 +60,39 @@ def enqueue_transitions(db, batch, now, stock_names=None):
     session = minute.date().isoformat()
     for row in batch["signals"]:
         code, status = row["code"], row["status"]
+        name = (stock_names or {}).get(code)
+        label = f"{code} {name}" if name else code
+        alerts = row.get("alerts", [])
+        if "branch" in row:  # Accept an older Worker during rolling deployment.
+            alerts = [dict(kind=row["branch"], reason=row["reason"])]
+        for alert in alerts:
+            enqueue_alert(db, minute, now, code, label, alert["kind"], alert["reason"])
+
         if not row["bar"] or status == "待補資料":
             continue
         previous = db.execute(
             "SELECT session, status FROM line_signal_state WHERE code=?", (code,)
         ).fetchone()
-        branch = row.get("branch")
-        if not branch and previous == (session, status):
+        if previous == (session, status):
             continue
         db.execute(
             "INSERT OR REPLACE INTO line_signal_state VALUES (?, ?, ?)",
             (code, session, status),
         )
-        db.execute("""DELETE FROM line_outbox WHERE code=? AND id NOT IN
-                    (SELECT outbox_id FROM line_exit_alert WHERE session=? AND code=?)""",
-                   (code, session, code))
-        if status in PUSH_STATES:
-            name = (stock_names or {}).get(code)
-            label = f"{code} {name}" if name else code
-            identifier = str(uuid4())
-            if branch:
-                inserted = db.execute("INSERT OR IGNORE INTO line_exit_alert VALUES (?, ?, ?, ?)",
-                                      (session, code, branch, identifier))
-                if not inserted.rowcount:
-                    continue
-            heading = EXIT_LABELS.get(branch, status)
-            body = f"{minute:%m/%d %H:%M}（台北）｜{label}｜{heading}\n{row['reason']}"
-            db.execute("INSERT INTO line_outbox VALUES (?, ?, ?, ?, ?, 0)",
-                       (identifier, code, body, minute.timestamp() + MAX_AGE, now.timestamp()))
+        if status == "進場候選" or (status in PUSH_STATES and not alerts):
+            enqueue_alert(db, minute, now, code, label, status, row["reason"])
+
+
+def enqueue_alert(db, minute, now, code, label, kind, reason):
+    identifier = str(uuid4())
+    inserted = db.execute("INSERT OR IGNORE INTO line_exit_alert VALUES (?, ?, ?, ?)",
+                          (minute.date().isoformat(), code, kind, identifier))
+    if not inserted.rowcount:
+        return
+    heading = ALERT_LABELS.get(kind, kind)
+    body = f"{minute:%m/%d %H:%M}（台北）｜{label}｜{heading}\n{reason}"
+    db.execute("INSERT INTO line_outbox VALUES (?, ?, ?, ?, ?, 0)",
+               (identifier, code, body, minute.timestamp() + MAX_AGE, now.timestamp()))
 
 
 def push_message(token, recipient, body, retry_key):

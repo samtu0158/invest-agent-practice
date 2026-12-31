@@ -89,28 +89,26 @@ def assess_cycle(client, context, expected, symbols):
         code, market = stock["code"], stock["market"]
         if symbols and code not in symbols:
             continue
+        error_reason = None
         try:
             bars, prior_peak = minute_window(client.candles(symbol=code, timeframe="1"), code, expected)
         except Exception as error:
-            reports.append({"code": code, "bar": False, "status": "待補資料",
-                            "reason": f"富邦行情錯誤（{type(error).__name__}）"})
-            continue
-        if not bars:
-            reports.append({"code": code, "bar": False, "status": "待補資料",
-                            "reason": "目標分鐘 K 未取得"})
-            continue
+            bars, prior_peak = [], None
+            error_reason = f"富邦行情錯誤（{type(error).__name__}）"
         history = context["history"].get(code, [])
         chips = context["chips"].get(market, {})
         previous = context["previous_session"]
         net = None
         if previous and history and history[0][1] == previous and chips.get("date") == previous:
             net = chips.get("net", {}).get(code)
-        status, reason, branch = evaluate(
+        status, reason, alerts = evaluate(
             bars, history, net, product_recent(context["events"], code, expected.date()), prior_peak
         )
-        row = {"code": code, "bar": True, "status": status, "reason": reason}
-        if branch:
-            row["branch"] = branch
+        if not bars:
+            reason = error_reason or "目標分鐘 K 未取得"
+        row = {"code": code, "bar": bool(bars), "status": status, "reason": reason}
+        if alerts:
+            row["alerts"] = alerts
         reports.append(row)
     return reports
 
